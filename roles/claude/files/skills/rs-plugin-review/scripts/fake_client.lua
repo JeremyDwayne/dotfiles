@@ -36,7 +36,9 @@
 --   payloads and tables before calling fake.measure. The helpers below reuse prebuilt payloads.
 -- - SetPos keeps x and y as given and stores the anchors beside them. Resolved screen positions, layout and
 --   rendering are not modelled, and nothing fires ONMOUSELEAVE when a hovered component hides.
--- - Config and param values are auto tables: any config.<Type>.<Name> or id path is a cached table whose
+-- - id.Sprite, id.Interface, id.Inv and id.Component names resolve to the client's numbers from the
+--   runescape-plugin-api skill's name dumps, nil for a name they lack.
+-- - Config and param values are auto tables: any config.<Type>.<Name> or other id path is a cached table whose
 --   tostring is its path, so equality works. Put structs in fake.configs.Struct[id] for FromID.
 
 local pluginDir, scenarioPath = arg[1], arg[2]
@@ -219,6 +221,11 @@ local fake = {
   quiet = false,    -- true stops measurements printing, for running many ticks
 }
 
+-- The client's math globals. clamp returns a float, as the client's does.
+_G.clamp = function(value, low, high)
+  return math.max(low, math.min(high, value)) + 0.0
+end
+
 _G.log = function(...)
   stats.logs = stats.logs + 1
   local parts = {}
@@ -317,9 +324,45 @@ _G.ui = setmetatable({
   return entry
 end })
 
--- Every other capitalised global (id, GameKey, SkillType, Chat, ...) is an auto value.
+-- id.Sprite, id.Interface, id.Inv and id.Component resolve a name to the client's number from the name dumps in the
+-- runescape-plugin-api skill, and to nil for a name the dumps lack, as the client gives a missing name. The two
+-- root layers stay auto values, so they find the fake root. Every other id path is an auto value.
+local NAME_DUMPS = (os.getenv("HOME") or "") .. "/.claude/skills/runescape-plugin-api/references/observed/names/"
+local ID_COLUMNS = {
+  Sprite = { "Sprite.tsv", 1, 2 },
+  Interface = { "Interface.tsv", 1, 2 },
+  Inv = { "Inv.tsv", 1, 2 },
+  Obj = { "Obj.tsv", 1, 2 },
+  Component = { "Component.tsv", 3, 4 },
+}
+local idTables = {}
+local function idTable(kind)
+  local ids = {}
+  local columns = ID_COLUMNS[kind]
+  local file = io.open(NAME_DUMPS .. columns[1])
+  if file ~= nil then
+    for line in file:lines() do
+      local fields = {}
+      for field in (line .. "\t"):gmatch("([^\t]*)\t") do fields[#fields + 1] = field end
+      local n = tonumber(fields[columns[2]])
+      if n ~= nil then ids[fields[columns[3]]] = n end
+    end
+    file:close()
+  end
+  ids.TOPLEVEL_V2__PLUGIN_BUILD_LAYER_TOP = kind == "Component" and PLUGIN_LAYER or nil
+  ids.TOPLEVEL_V2__GAME_AREA = kind == "Component" and GAME_AREA or nil
+  return ids
+end
+_G.id = setmetatable({}, { __index = function(t, kind)
+  if ID_COLUMNS[kind] == nil then return auto("id." .. tostring(kind)) end
+  idTables[kind] = idTables[kind] or idTable(kind)
+  rawset(t, kind, idTables[kind])
+  return idTables[kind]
+end })
+
+-- Every other capitalised global (GameKey, SkillType, Chat, ...) is an auto value.
 setmetatable(_G, { __index = function(_, name)
-  if type(name) == "string" and name:match("^%u") or name == "id" then return auto(name) end
+  if type(name) == "string" and name:match("^%u") then return auto(name) end
 end })
 
 -- PrettyUI ---------------------------------------------------------------------------------------------

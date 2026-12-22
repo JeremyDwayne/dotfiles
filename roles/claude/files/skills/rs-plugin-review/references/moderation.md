@@ -11,4 +11,16 @@ Classify each feature in the change as Allowed, Subject to review or Prohibited,
 - Does it read another player's information? Subject to review. Exporting it is prohibited.
 - Does it need a permission? Every permission used is declared in `plugin.json`, and HTTP goes only to the manifest's `urls`. Data sent off the device needs the adequacy case in the description, per `references/guide/submission-adequacy.md`.
 - Can a brand-new player follow the README? It says what each element shows, how to open the options, and what the plugin reads, in short plain sentences that name no source files. A user-visible change that leaves it stale is MINOR.
+- What does the submission zip hold? Build it with the repo's script and list it. Anything beyond `main.lua`, `plugin.json`, the Lua modules and `resources/` is a BLOCKER, and so is a release path that zips by hand.
+- Does a data file name an id by a bare number? Sprites, interfaces, components, structs and varbits go through `id`, `var` or config names. A bare id is MAJOR. A varbit read as a mask on its base var is MINOR.
+- Does a data file list more than the plugin uses, or anything about account security or transactions, such as MTX, subscription or bank interfaces? BLOCKER.
+- Does anything saved hold another player's name or data, including a key derived from a name? BLOCKER, and old saved data needs a load that wipes it.
+- Do the defaults match the game: player lifepoints red, enemy green, prayer purple, channels blue, vertical texture? A different default is MAJOR.
+- Does hiding a game interface hide anything else with it, such as windows tabbed into the same frame, or a control the player needs, such as Leave Group? BLOCKER.
+- Does a hover-only element, such as a tooltip on a HUD icon, open over the game in play? MINOR; gate it behind a modifier key.
+- Does the plugin's copy use a game term for something else, such as "auras" for buffs? MINOR.
 - Can a moderator follow the code? Each module's first comment says what it does and how it is used. A comment explains a non-obvious client trick, such as alpha instead of hidden, in game terms. The repo's client notes list each client behaviour the plugin depends on, with no dates, sources or history. Generated, minified or obfuscated code is rejected.
+
+## Named ids, after a game update
+- Does every required name, such as an interface or component a handler reads, stop the plugin at load when the client lacks it, checked before any module that reads it loads? A name that goes nil and reaches a hot path raises every tick: BLOCKER. Settle it with a fake client scenario that removes one name from each module that reads ids at load.
+- Do spec fixtures use the shipped key types? Struct keys became config name strings while specs kept numbers, and a sort comparing a string with a number passed every spec and raised in the game.
