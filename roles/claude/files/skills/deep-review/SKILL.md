@@ -53,6 +53,22 @@ public API, auth, or config change. For a small diff, skip steps 2 and 5: find r
 with `rg` and trace only the symbols whose signature or behavior changed. Everything else
 gets the full workflow. Name the size you picked in the summary.
 
+A full review of more than about 12 changed files or 600 changed lines is split across
+agents. Run step 2 yourself, then call the Workflow tool for steps 3, 5 and the refutation
+in step 7:
+
+- Cut the change map into two to four slices that share no changed file, by feature or
+  layer.
+- One finder per slice, all at once. Give it the base ref, the claim, its slice of the map,
+  and the paths of this file and the references its files match. It is read-only and returns
+  claims in step 7's form.
+- One refuter per slice as soon as that finder is done, given the claims and not the
+  finder's reasoning.
+
+While it runs, do step 4 and trace the symbols that one slice changes and another calls,
+which no finder sees whole. Then triage, fix and report in this session. Below that size,
+trace it yourself: agents re-read what you already have in context.
+
 ### 2. Build the change map
 
 Run `scripts/change_map.py <base-ref>` from the repo root (or `--diff <file>` for a diff
@@ -114,11 +130,8 @@ Without a plan or spec, compare against the claim from step 1 and say so in the 
 Read `references/bug-classes.md` and walk it against the change. For each category, try
 to break the change rather than confirm it looks fine.
 
-Then read every stack file the changed files match: `references/django-stack.md`,
-`references/rails-stack.md`, `references/go-stack.md`,
-`references/typescript-react-stack.md`. A Go or Django API with a React frontend reads
-both. If the repo uses Stripe with any framework, read the Stripe
-section of whichever file is closer.
+Then read every reference the changed files match: `references/go-stack.md`,
+`references/typescript-react-stack.md`, and `references/stripe.md` for billing code.
 
 ### 6. Execute what you can
 
@@ -138,11 +151,12 @@ state that sets it off), and severity. A candidate with no trigger you can name 
 finding yet.
 
 Refute the claims before fixing anything. The pass that generates findings ranks them
-poorly, so the refutation runs without your reasoning in view. For a full-size review,
-hand the claims to one fresh subagent with the base ref and the repo, and leave out your
-notes. Ask it to refute each claim from the code and return, per claim: confirmed,
-refuted, or unsure, the file:line that decides it, and an impact score from 0 to 10. For
-a small review, run the same refutation yourself, re-opening each file claim by claim.
+poorly, so the refutation runs without your reasoning in view. For a full-size review that
+was not split, hand the claims to one fresh subagent with the base ref and the repo, and
+leave out your notes. A refuter tries to disprove each claim from the code and returns, per
+claim: confirmed, refuted, or unsure, the file:line that decides it, and an impact score
+from 0 to 10. For a small review, run the same refutation yourself, re-opening each file
+claim by claim.
 Drop refuted claims. Keep an unsure claim only when its impact is high, marked unverified.
 
 Then filter what survives:

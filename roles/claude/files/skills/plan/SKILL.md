@@ -41,6 +41,9 @@ tests and migrations. Keep the list honest; deep-review flags anything outside i
 Numbered checkbox steps (`1. [ ] step`) in the order they should land, each one a
 vertical slice that leaves the tests green: test at the seam, then the code that
 passes it. Say which step touches the riskiest file so it goes early.
+Steps that share no file and do not need each other's code get one number and a letter
+(`3a`, `3b`) and are built at the same time by separate agents. Put any type, schema or
+signature they share in an earlier step, and list the files each one owns.
 
 ## Reuse
 Existing code this builds on, and what it needed to be changed or extracted.

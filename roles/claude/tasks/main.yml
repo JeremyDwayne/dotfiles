@@ -38,27 +38,11 @@
   loop_control:
     label: "{{ item.path | basename }}"
 
-- name: "Claude | Hooks folder"
-  ansible.builtin.file:
-    mode: "0755"
-    path: "{{ ansible_facts['user_dir'] }}/.claude/hooks"
-    state: directory
-
-- name: "Claude | Find hook scripts"
-  ansible.builtin.find:
-    paths: "{{ role_path }}/files/hooks"
-    patterns: "*.sh"
-  register: claude_hooks
-
-- name: "Claude | Symlink each hook script"
-  ansible.builtin.file:
-    src: "{{ item.path }}"
-    dest: "{{ ansible_facts['user_dir'] }}/.claude/hooks/{{ item.path | basename }}"
-    state: link
-    force: true
-  loop: "{{ claude_hooks.files }}"
-  loop_control:
-    label: "{{ item.path | basename }}"
+- name: "Claude | Remove links to files this repo no longer has"
+  ansible.builtin.shell: >-
+    find ~/.claude ~/.claude/skills -maxdepth 1 -type l ! -exec test -e {} \; -print -delete
+  register: claude_dead_links
+  changed_when: claude_dead_links.stdout != ""
 
 - name: "Claude | Register user-scoped MCP servers"
   ansible.builtin.shell: >-
@@ -73,8 +57,3 @@
     - { name: submittalkit-admin, url: "https://submittalkit.com/mcp/internal" }
   loop_control:
     label: "{{ item.name }}"
-
-- name: "Claude | Update installed skills"
-  ansible.builtin.command: npx --yes skills update --global --yes
-  register: claude_skills_update
-  changed_when: "'Updated' in claude_skills_update.stdout or 'updated' in claude_skills_update.stdout"
