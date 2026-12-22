@@ -34,7 +34,7 @@ The budget protects play. While the player configures the plugin, such as draggi
 
 - A Draw or Logic handler returns before any client call when it has nothing to do, such as no drag under way. During a drag it also returns while the cursor holds still. `Event.<Name>.Unsubscribe` is unconfirmed in the docs, so an early return beats subscribing on demand.
 - The few per-frame reads a plugin keeps exist because the client rebuilds a hidden interface between ticks. Each is commented where it happens and bounded to a few frames after a tick.
-- State changes are instant property writes. A pulse, fade, tween or looping animation repaints every frame and is a finding.
+- State changes are instant property writes. Motion belongs only to a game state with an end, such as a cooldown counting down, a bar easing to its new value or one flash as a buff runs out, and it stops with that state. Motion at rest, or a loop with no end, repaints every frame and is a finding.
 
 ## PersistentDB on the hot path
 

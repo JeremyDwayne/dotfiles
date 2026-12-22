@@ -13,7 +13,7 @@ Read during step 5 for any change a player sees or touches. The picked mock sets
 - HUD elements let clicks through to the world unless they are controls. A HUD that swallows clicks makes the player miss a walk or an attack. Hover hooks still fire on components with `clickthrough = true`.
 - Alpha 0 is not hidden. A transparent game interface still takes the clicks it took before; report it as a click zone change.
 - Positions anchor to fractions of the game window through `SetPos` anchors, so a resize keeps elements on screen. Anything movable has a reset to defaults.
-- The HUD updates on the tick and holds still between ticks. No flashes, pulses or tweens.
+- The HUD updates on the tick and holds still at rest. Motion marks a game state with an end, per frame-budget.md's "Idle handlers", and a flash can be turned off.
 
 ## Input
 
@@ -26,7 +26,8 @@ Read during step 5 for any change a player sees or touches. The picked mock sets
 
 - Raised above every element by a `MoveToFront` on its first show, never while hidden, since the client stops drawing a component moved to the front while hidden. Kept on screen: flipped below the icon when there is no room above, clamped at the side edges.
 - Hidden on leave, and hidden or updated when the hovered slot empties or changes during a tick.
-- One popup open at a time. Opening a page or another popup closes the rest.
+- One popup open at a time. Opening a page or another popup closes the rest, and so does leaving a mode: a confirm opened in edit mode closes with it.
+- An open dropdown draws over everything under it. A button, a note or an empty state built after the list covers it, per api-contract.md's stacking rule.
 
 ## States
 

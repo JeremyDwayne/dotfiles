@@ -41,6 +41,48 @@
 -- - Config and param values are auto tables: any config.<Type>.<Name> or other id path is a cached table whose
 --   tostring is its path, so equality works. Put structs in fake.configs.Struct[id] for FromID.
 
+-- The keys of t in one order every run: numbers, strings, booleans, then the rest as pairs gives them.
+local rawpairs = pairs
+local ORDER = { number = 1, string = 2, boolean = 3 }
+local function sortedKeys(t)
+  local keys, odd, n, inOrder, last = {}, {}, 0, true, nil
+  for k in rawpairs(t) do
+    if ORDER[type(k)] then
+      n = n + 1
+      keys[n] = k
+      if type(k) ~= "number" or last ~= nil and k < last then inOrder = false end
+      last = k
+    else
+      odd[#odd + 1] = k
+      inOrder = false
+    end
+  end
+  if inOrder or n + #odd < 2 then
+    for _, k in ipairs(odd) do keys[#keys + 1] = k end
+    return keys
+  end
+  table.sort(keys, function(a, b)
+    local ta, tb = ORDER[type(a)], ORDER[type(b)]
+    if ta ~= tb then return ta < tb end
+    if ta == 3 then return tostring(a) < tostring(b) end
+    return a < b
+  end)
+  for _, k in ipairs(odd) do keys[#keys + 1] = k end
+  return keys
+end
+-- pairs in that order, which fake.repeatable() puts in place of the client's.
+local function sortedPairs(t)
+  if type(t) ~= "table" or (getmetatable(t) or {}).__pairs or (getmetatable(t) or {}).__mode then return rawpairs(t) end
+  local keys, i = sortedKeys(t), 0
+  return function()
+    while true do
+      i = i + 1
+      local k = keys[i]
+      if k == nil then return nil end
+      if t[k] ~= nil then return k, t[k] end
+    end
+  end, t, nil
+end
 local pluginDir, scenarioPath = arg[1], arg[2]
 assert(pluginDir, "usage: lua5.4 fake_client.lua <plugin dir> [scenario.lua]")
 
@@ -51,7 +93,10 @@ end
 resetStats()
 
 local perComponent = setmetatable({}, { __mode = "k" })
+-- Each component's description as a scenario last built it, dropped by any write to it.
+local described = setmetatable({}, { __mode = "k" })
 local function wrote(field, c)
+  if c ~= nil then described[c] = nil end
   stats.writes = stats.writes + 1
   stats.byField[field] = (stats.byField[field] or 0) + 1
   if c ~= nil then
@@ -65,13 +110,14 @@ local function wrote(field, c)
 end
 
 -- Values for any enum or id path, such as id.Font.MUSEO_SANS_13PT_BOLD or GameKey.ESCAPE: one cached
--- table per path, callable as a no-op, so equality and table keys behave.
+-- table per path, callable as a no-op, so equality and table keys behave. It holds nothing by number, so a loop
+-- over a list the scenario did not set, such as an ability book, ends at once.
 local autoCache = {}
 local function auto(path)
   local cached = autoCache[path]
   if cached then return cached end
   cached = setmetatable({}, {
-    __index = function(_, k) return auto(path .. "." .. tostring(k)) end,
+    __index = function(_, k) return type(k) ~= "number" and auto(path .. "." .. tostring(k)) or nil end,
     __call = function() return nil end,
     __tostring = function() return path end,
   })
@@ -108,17 +154,19 @@ local function method(name)
       local listeners = dataOf[self].hooks[hookName] or {}
       if b ~= nil then listeners[a] = b else listeners[""] = a end
       dataOf[self].hooks[hookName] = listeners
+      described[self] = nil
     end
   elseif name == "SetPos" then
-    m = function(self, x, y, anchorX, anchorY)
+    m = function(self, x, y, anchorX, anchorY, sx, sy)
       wrote(name, self)
       local data = dataOf[self]
+      data.posArgs = { x, y, anchorX or 0, anchorY or 0, sx or 0, sy or 0 }
       remember(data, "x")
       remember(data, "y")
       data.x, data.y, data.anchorX, data.anchorY = x, y, anchorX, anchorY
     end
   elseif name == "SetSize" then
-    m = function(self, w, h) wrote(name, self); dataOf[self].width, dataOf[self].height = w, h end
+    m = function(self, w, h, pw, ph) wrote(name, self); remember(dataOf[self], "width"); remember(dataOf[self], "height"); dataOf[self].width, dataOf[self].height = w, h; dataOf[self].sizeArgs = { w, h, pw or 0, ph or 0 } end
   elseif name == "SetWidth" then
     m = function(self, w) wrote(name, self); dataOf[self].width = w end
   elseif name == "SetHeight" then
@@ -154,7 +202,25 @@ local function method(name)
       end
     end
   elseif isWrite(name) then
-    m = function(self) wrote(name, self) end
+    m = function(self, ...)
+      wrote(name, self)
+      local data = dataOf[self]
+      if name == "Clear" then
+        data.ops, data.calls = nil, nil
+      elseif name:match("^Add") then
+        data.ops = data.ops or {}
+        data.ops[#data.ops + 1] = { name, ... }
+      else
+        data.calls = data.calls or {}
+        data.calls[name] = { ... }
+      end
+    end
+  elseif name == "Setup" then
+    m = function(self, ...)
+      wrote(name, self)
+      dataOf[self].calls = dataOf[self].calls or {}
+      dataOf[self].calls[name] = { ... }
+    end
   else
     m = function() stats.reads = stats.reads + 1 end
   end
@@ -162,12 +228,40 @@ local function method(name)
   return m
 end
 
+-- The place of a plugin component: in its parent for x and y, on the screen for xyGlobal.
+local function resolved(c, k)
+  local data = dataOf[c]
+  local function axis(d, pos, share, size)
+    local parent = dataOf[d.parent]
+    local at = d.posArgs or { 0, 0, 0, 0, 0, 0 }
+    if type(at[pos]) ~= "number" then return 0 end
+    return at[pos] + (parent and type(parent[size]) == "number" and at[share] * parent[size] or 0)
+  end
+  if k == "x" then return data.posArgs and axis(data, 1, 3, "width") or data.x end
+  if k == "y" then return data.posArgs and axis(data, 2, 4, "height") or data.y end
+  local x, y, d = 0, 0, data
+  while d ~= nil do
+    x, y = x + axis(d, 1, 3, "width"), y + axis(d, 2, 4, "height")
+    d = dataOf[d.parent]
+  end
+  return { x = x, y = y }
+end
+
 local componentMeta = {
   -- PascalCase keys are methods; lowercase keys are properties, nil when never set.
   __index = function(c, k)
     local data = dataOf[c]
     if type(k) == "string" and k:match("^%u") then return method(k) end
-    if data.before ~= nil then stats.reads = stats.reads + 1 end
+    if data.before ~= nil then
+      stats.reads = stats.reads + 1
+      return data[k]
+    end
+    if k == "x" or k == "y" or k == "xyGlobal" then return resolved(c, k) end
+    if k == "width" or k == "height" then return data[k] end
+    if k == "entrySprite" then
+      if data.entry == nil then data.entry = setmetatable({}, { __newindex = function(_, f, v) wrote(f); data["entry." .. f] = v end }) end
+      return data.entry
+    end
     return data[k]
   end,
   __newindex = function(c, k, v)
@@ -205,11 +299,20 @@ local function newComponent(kind, parent, fields)
 end
 
 local root = newComponent("pluginLayer")
+dataOf[root].width, dataOf[root].height = 1710, 1041
 
 -- Globals ----------------------------------------------------------------------------------------------
 
 local handlers, vars, db, logs = {}, {}, {}, {}
 local fake = {
+  described = described,
+  dataOf = dataOf,
+  gameComponents = gameComponents,
+  sortedKeys = sortedKeys,
+  -- Makes pairs give one order every run, so two runs compare. It allocates, so leave it out when measuring KB.
+  repeatable = function() pairs = sortedPairs end,
+  handlers = handlers,
+  auto = auto,
   player = { available = true, entity = { displayName = "Player" } },
   mouse = { x = 0, y = 0 },
   inventories = {}, -- [inventory id] = an Inventory proxy, such as { GetSlots = function() return {} end }
@@ -222,6 +325,7 @@ local fake = {
 }
 
 -- The client's math globals. clamp returns a float, as the client's does.
+_G.lerp = function(from, to, share) return from + (to - from) * share end
 _G.clamp = function(value, low, high)
   return math.max(low, math.min(high, value)) + 0.0
 end
@@ -262,15 +366,23 @@ _G.var = setmetatable({}, { __index = function(t, name)
   return d
 end })
 
+-- The client hands every saved number back as a float, in a table of its own.
+local function copied(v)
+  if type(v) == "number" then return v + 0.0 end
+  if type(v) ~= "table" then return v end
+  local out = {}
+  for k, x in next, v do out[k] = copied(x) end
+  return out
+end
 _G.PersistentDB = setmetatable({}, { __index = function(_, name)
   if name:match("^Set") then
-    return function(_, key, value) stats.db = stats.db + 1; db[key] = value; return true end
+    return function(_, key, value) stats.db = stats.db + 1; db[key] = copied(value); return true end
   elseif name == "Delete" then
     return function(_, key) stats.db = stats.db + 1; db[key] = nil; return true end
   elseif name:match("^CheckExists") then
     return function(_, key) return db[key] ~= nil end
   end
-  return function(_, key) return db[key] end
+  return function(_, key) return copied(db[key]) end
 end })
 
 _G.Player = {
@@ -300,12 +412,15 @@ local function componentKey(interfaceID, staticID, categoryID, dynamicID)
 end
 
 -- The plugin layer and the game area both span the window, so both resolve to the one fake root.
+local BOTTOM = auto("id.Component.TOPLEVEL_V2__PLUGIN_BUILD_LAYER_BOTTOM")
 local PLUGIN_LAYER = auto("id.Component.TOPLEVEL_V2__PLUGIN_BUILD_LAYER_TOP")
 local GAME_AREA = auto("id.Component.TOPLEVEL_V2__GAME_AREA")
 _G.ui = setmetatable({
   Interfaces = {
     GetComponent = function(_, interfaceID, staticID, categoryID, dynamicID)
-      if interfaceID == PLUGIN_LAYER or interfaceID == GAME_AREA then return root end
+      if interfaceID == PLUGIN_LAYER then return fake.top or root end
+      if interfaceID == GAME_AREA then return root end
+      if interfaceID == BOTTOM then return fake.bottom or root end
       stats.reads = stats.reads + 1
       return gameComponents[componentKey(interfaceID, staticID, categoryID, dynamicID)]
     end,
@@ -351,6 +466,7 @@ local function idTable(kind)
   end
   ids.TOPLEVEL_V2__PLUGIN_BUILD_LAYER_TOP = kind == "Component" and PLUGIN_LAYER or nil
   ids.TOPLEVEL_V2__GAME_AREA = kind == "Component" and GAME_AREA or nil
+  ids.TOPLEVEL_V2__PLUGIN_BUILD_LAYER_BOTTOM = kind == "Component" and BOTTOM or nil
   return ids
 end
 _G.id = setmetatable({}, { __index = function(t, kind)
@@ -607,7 +723,10 @@ end
 
 -- Calls every handler subscribed to Event.<name> with payload, unmeasured.
 function fake.fire(name, payload)
-  for _, fn in pairs(handlers[name] or {}) do fn(payload) end
+  for _, ref in ipairs(sortedKeys(handlers[name] or {})) do
+    local fn = handlers[name][ref]
+    if fn then fn(payload) end
+  end
 end
 
 local loaded = false

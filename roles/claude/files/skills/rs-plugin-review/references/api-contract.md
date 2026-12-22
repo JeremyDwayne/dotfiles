@@ -30,7 +30,7 @@ Read during step 5 with `runescape-plugin-api` loaded. The rule: every API name 
 
 - Every component gets an explicit `SetSize` and `SetPos` before it is first shown. `ui.Text` needs `font` before it shows, and styled components need `stylesheetID`.
 - Plain components start with `enabled = false` and `clickthrough = true`, so clicks pass through them to the game world. Give each clickable thing one hit area with `enabled = true` and `clickthrough = false`. Components drawn over it keep the defaults.
-- Stacking follows creation order. Something that must stay on top calls `MoveToFront` after everything else is built, and only while it and its parents are shown: the client never draws a component moved to the front while hidden. The fake client prints a warning for it.
+- Stacking follows creation order. Something that must stay on top calls `MoveToFront` after everything else is built, and only while it and its parents are shown: the client never draws a component moved to the front while hidden. The fake client prints a warning for it. What sits under a dropdown is built before it, since anything built later covers the open list. Check it on every page with a list, as one page with the mistake usually means more.
 - The client sends `ONRELEASE` as soon as the cursor leaves the pressed component, with the button still held. A drag moves the pressed component, or a layer holding it, with the cursor until the release.
 - `Mouse.GetX` and `GetY` are physical pixels, twice the UI units on a Retina display. Code that mixes the mouse with component positions converts with the ratio of the mouse to `xyGlobal` plus the hook position, taken in a press or hover hook.
 - `pairs` order is undefined. Components built in a `pairs` loop stack differently on each load, so build from an ordered list whenever stacking or layout order shows.
@@ -38,6 +38,7 @@ Read during step 5 with `runescape-plugin-api` loaded. The rule: every API name 
 ## Persistence
 
 - PersistentDB returns numbers as floats. Convert with `math.tointeger` before using one as a list index or comparing it with an integer.
+- When a change touches what is saved, load the player's own profiles through the base and the branch and compare every stored value. They are in `~/Jagex/RuneScape-BETA/plugins/PluginData.db`, a SQLite file with one row a key in `DataStore`, its value a JSON list of `key` and `value` pairs. Read a copy, keep it out of the repo and the report, and delete it after.
 - Validate saved data on load. Drop wrong types and unknown keys and fill defaults, so an old or corrupted record cannot raise.
 - Renaming a key or changing its shape needs a migration, or it silently drops user settings. The manifest `name` keys the store, so renaming the plugin loses everything.
 
