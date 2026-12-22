@@ -188,7 +188,8 @@ Work the confirmed list from highest severity down. For each fix:
 
 Report instead of fixing when the fix needs a decision the author has not made, touches
 files outside the branch's scope, or would change the spec. Include a suggested fix that
-names only identifiers you opened.
+names only identifiers you opened. A sibling of a bug this branch fixes is always in scope,
+whichever file it is in.
 
 Fix commits stay local. The person pushes after reading the report.
 

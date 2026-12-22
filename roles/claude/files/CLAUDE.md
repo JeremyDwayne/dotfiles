@@ -30,7 +30,7 @@ I love to build. I focus on building complex things as simple as possible. I lov
 
 ## Using agents
 - Do connected work yourself. Hand out pieces that stand alone: lettered plan steps, slices of a large review, research across several sources, a long job that would hold up the conversation.
-- Build lettered plan steps (`3a`, `3b`) at the same time, one background agent each in its own worktree. A worktree starts from origin/main and its agent can only run git inside it, so the brief names the branch to start from, the files it owns, and the checks to run. Merge each one into the feature branch as it lands, then run the full checks once in the main session.
+- Build lettered plan steps (`3a`, `3b`) at the same time, one background agent each in its own worktree. A worktree starts from origin/main and its agent can only run git inside it, so the brief names the branch to start from, the files it owns, and the checks to run. It reports a matching bug in any other file for the main session to fix. Merge each one into the feature branch as it lands, then run the full checks once in the main session.
 - When a fix for the same bug fails twice, stop patching. Send three read-only agents after different causes, each told to disprove its own, and fix the cause that survives.
 - Use a workflow when findings need cross-checking or the job needs more than about five agents.
 - Never run an agent on Fable, because that burns through my usage. On a Fable session start a fresh agent instead of a fork, since a fork inherits the model.
@@ -43,11 +43,12 @@ I love to build. I focus on building complex things as simple as possible. I lov
 ## Done means verified
 - Before reporting a task done, run the repo's type check, lint, and test targets and paste the result. If you could not run one, say which and why. "Should pass" is not a result.
 - A bug fix starts with a failing test that reproduces it. Then fix the code, not the test. If the test itself is wrong, say so and stop.
+- A bug is fixed when its cause is fixed everywhere. Once you know the cause, search the whole repo for the same mistake, its variants, and other paths that reach it. Fix them all on this branch, in any file, and say what you searched for and what turned up. Report an unrelated bug instead, unless it is in a file you already touch.
 - UI work is done when the result matches the mock that was picked, not when it renders.
 - Keep going until the task is done. Stop early only at a stop named in this file or a skill, when you are blocked on me, or before an action that needs my confirmation. When you name the next step, take it in the same message.
 
 ## Leave it better than you found it
-- While you are in a file, improve it: refactor, dedupe, drop dead code, fix an obvious perf problem, simplify logic you had to read twice. Bounded to the files the task already touches.
+- While you are in a file, improve it: refactor, dedupe, drop dead code, fix an obvious perf problem, simplify logic you had to read twice. Refactoring stays in the files the task already touches; chasing a bug's cause does not.
 - Put a step's refactors together in one commit labeled `refactor:` so review can see them apart from the feature and drop them without losing the feature. Only do it when it deletes code or fixes something measurable. Do not rename or restructure for taste.
 
 ## Lessons

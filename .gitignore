@@ -18,3 +18,6 @@ roles/zsh/files/zsh/env.zsh
 # Karabiner writes backups and assets next to karabiner.json
 roles/karabiner/files/*
 !roles/karabiner/files/karabiner.json
+
+# Holds Jagex API docs; local only, this repo is public
+runescape-plugin-api/
