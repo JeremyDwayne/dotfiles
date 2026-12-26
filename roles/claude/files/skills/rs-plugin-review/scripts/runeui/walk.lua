@@ -2,15 +2,23 @@
 -- it prints a hash of what is drawn, what of the game is changed and what is saved. compare.sh runs it.
 --
 -- Usage: WALK_MODE=<mode> lua5.4 ../fake_client.lua <plugin dir> walk.lua, from this folder's path in WALK_HERE.
---   sweep   opens every page, entry and tab once, then edit mode
---   random  WALK_STEPS random clicks, drags, typing and game changes, chosen by WALK_SEED
+--   sweep   opens every page and tab once, then edit mode
+--   random  WALK_STEPS random clicks, drags, typing and game changes, chosen by WALK_SEED. Another mouse button, the
+--           game's menu, the wheel, Esc or a game change comes in the middle of every second drag or so
 --   budget  the writes, client reads and KB of each handler on a tick where nothing changed, at rest and in a fight
 -- WALK_DB starts from a saved file, WALK_SAVE writes one, and WALK_DUMP=<step> writes what a step drew to WALK_OUT.
 local HERE = os.getenv("WALK_HERE")
+-- The files that build the sidebar's rows, the second in versions up to 1.0.0, and the tabs over a page. What they
+-- built says which pages there are, so change these when one of the files is renamed.
+local ROWS, TABS = { "/modulelist%.lua", "/pagenav%.lua" }, { "/tabstrip%.lua" }
+-- The window the fake client gives the plugin.
+local SCREEN_W, SCREEN_H = 1710, 1041
 local MODE = os.getenv("WALK_MODE") or "sweep"
 local STEPS = tonumber(os.getenv("WALK_STEPS") or "80")
 local DUMP = os.getenv("WALK_DUMP")
 local seed = tonumber(os.getenv("WALK_SEED") or "1")
+-- What every Event.Draw is sent, as the client does: the seconds since the last frame.
+local FRAME = { timeDeltaSecs = 0.03 }
 
 return function(fake)
   if MODE ~= "budget" then fake.repeatable() end
@@ -179,7 +187,7 @@ return function(fake)
     return ok
   end
   fake.top = ui.Layer.new(nil); fake.bottom = ui.Layer.new(nil)
-  for _, c in ipairs({ fake.top, fake.bottom }) do dataOf[c].width, dataOf[c].height = 1710, 1041 end
+  for _, c in ipairs({ fake.top, fake.bottom }) do dataOf[c].width, dataOf[c].height = SCREEN_W, SCREEN_H end
   fake.quiet = true
   local function measured(kind, fn)
     local s = fake.measure(kind, fn)
@@ -188,44 +196,37 @@ return function(fake)
   local function settle(label)
     try(label .. " logic", fake.fire, "Logic", { logicTick = 1 })
     try(label .. " tick", fake.fire, "ServerLogic")
-    try(label .. " draw", fake.fire, "Draw", { timeDeltaSecs = 0.03 })
+    try(label .. " draw", fake.fire, "Draw", FRAME)
     try(label .. " logic", fake.fire, "Logic", { logicTick = 2 })
+    try(label .. " hover", fake.hover)
     snapshot(label)
   end
   -- The steady tick bar: a second tick, frame and logic tick with nothing changed.
   local function steady(label)
     if MODE == "budget" then return end
     for _ = 1, 40 do try("ease", fake.fire, "Logic", { logicTick = 1 }) end
-    try(label, fake.fire, "ServerLogic"); try(label, fake.fire, "Draw", {}); try(label, fake.fire, "Logic", {})
+    try(label, fake.fire, "ServerLogic"); try(label, fake.fire, "Draw", FRAME); try(label, fake.fire, "Logic", {})
     local w1, r1 = measured("s", function() try(label, fake.fire, "ServerLogic") end)
-    local w2, r2 = measured("d", function() try(label, fake.fire, "Draw", {}) end)
+    local w2, r2 = measured("d", function() try(label, fake.fire, "Draw", FRAME) end)
     local w3, r3 = measured("l", function() try(label, fake.fire, "Logic", {}) end)
-    local w4, r4 = measured("d2", function() try(label, fake.fire, "Draw", {}) end)
+    local w4, r4 = measured("d2", function() try(label, fake.fire, "Draw", FRAME) end)
     print(string.format("STEADY %s tick %d/%d draw %d/%d logic %d/%d frame %d/%d", label, w1, r1, w2, r2, w3, r3, w4, r4))
   end
 
   try("load", fake.load)
-  for _ = 1, 12 do try("books", fake.fire, "ServerLogic"); try("books", fake.fire, "Draw", {}) end
+  for _ = 1, 12 do try("books", fake.fire, "ServerLogic"); try("books", fake.fire, "Draw", FRAME) end
   settle("loaded")
   steady("loaded")
   ribbonLayer = fake.ribbon("ribbon")
 
   -- Actions --------------------------------------------------------------------------------------------------
-  local function abs(c) return c.xyGlobal end
-  local function shownAll(c)
-    while c ~= nil and dataOf[c] do
-      if dataOf[c].hidden or dataOf[c].destroyed then return false end
-      c = dataOf[c].parent
-    end
-    return true
-  end
   local function candidates(filter)
     local list = {}
     local function visit(c)
       local d = dataOf[c]
       if d.hidden or d.destroyed then return end
       if next(d.hooks) and (d.enabled ~= false) and filter(c, d) then
-        local at = abs(c)
+        local at = c.xyGlobal
         list[#list + 1] = { c = c, key = string.format("%s %s %s %s %s %s %s", num(at.x), num(at.y), num(d.width), num(d.height), hookNames(d), d.kind, tostring(d.label or d.content or "")) }
       end
       for _, child in ipairs(d.children) do visit(child) end
@@ -235,74 +236,27 @@ return function(fake)
     return list
   end
   local function call(c, hook, ...)
-    if not shownAll(c) then return end
+    if not fake.shown(c) then return end
     for _, ref in ipairs(fake.sortedKeys(dataOf[c].hooks[hook] or {})) do dataOf[c].hooks[hook][ref](c, ...) end
   end
+  -- The root layer c is on, or nil for one on the ribbon's, which the mouse does not know.
+  local function rootOf(c)
+    while dataOf[c].parent do c = dataOf[c].parent end
+    return c ~= ribbonLayer and c or nil
+  end
   local TEXTS = { "12", "", "abc", "-5", "over", "1000", "ff8800", "sun", "3", "bow", "40", "Necro" }
-  local function mouseAt(x, y) fake.mouse.x, fake.mouse.y = x, y end
-  local function frames(n)
-    for _ = 1, n do
-      try("frame draw", fake.fire, "Draw", { timeDeltaSecs = 0.03 })
-      try("frame logic", fake.fire, "Logic", { logicTick = 1 })
-    end
+  local function moveTo(label, x, y)
+    try(label .. " move", fake.moveTo, clamp(x, 0, SCREEN_W - 1) // 1, clamp(y, 0, SCREEN_H - 1) // 1)
   end
-  local function act(c, label)
-    local d = dataOf[c]
-    local at = abs(c)
-    local w, h = d.width or 1, d.height or 1
-    if type(w) ~= "number" or w < 1 then w = 1 end
-    if type(h) ~= "number" or h < 1 then h = 1 end
-    local px, py = rnd(math.max(1, w // 1)) - 1, rnd(math.max(1, h // 1)) - 1
-    mouseAt(at.x + px, at.y + py)
-    if d.hooks.ONMOUSEOVER then try(label .. " over", call, c, "ONMOUSEOVER", px, py) end
-    if d.hooks.ONBUTTONPRESSED then
-      if d.kind == "Check" then
-        local on = d.value and true or false
-        d.value = not on
-        fake.described[c] = nil
-        try(label .. " check", call, c, "ONBUTTONPRESSED", on and 0 or 1, on and 1 or 0)
-      else
-        try(label .. " button", call, c, "ONBUTTONPRESSED", 0, 1)
-      end
-    elseif d.hooks.ONSELECTIONCHANGED then
-      local n = d.calls and d.calls.SetEntries and #d.calls.SetEntries[1] or d.ops and #d.ops or 1
-      local k = rnd(n)
-      if d.kind == "List" then k = k - 1 end
-      try(label .. " unpick", call, c, "ONSELECTIONCHANGED", 0, 0)
-      try(label .. " pick", call, c, "ONSELECTIONCHANGED", k, 1)
-    elseif d.hooks.ONCONTENTCHANGED then
-      local text = TEXTS[rnd(#TEXTS)]
-      d.content = text
-      fake.described[c] = nil
-      try(label .. " type", call, c, "ONCONTENTCHANGED", ui.InputFieldActionResult.CONTENT_CHANGE, text)
-      if rnd(2) == 1 then try(label .. " enter", call, c, "ONCONTENTCHANGED", ui.InputFieldActionResult.ENTER, text) end
-    elseif d.hooks.ONCLICK then
-      try(label .. " click", call, c, "ONCLICK", px, py)
-      if rnd(3) == 1 then
-        local dx, dy = rnd(400) - 200, rnd(300) - 150
-        for i = 1, 3 do
-          mouseAt(at.x + px + dx * i // 3, at.y + py + dy * i // 3)
-          frames(1)
-        end
-      end
-      -- The press is held by whatever hit area ended up under the cursor on a root layer, else by c itself.
-      if d.hooks.ONRELEASE and shownAll(c) then try(label .. " release", call, c, "ONRELEASE", px, py) end
-      for _, e in ipairs(candidates(function(o, od) return od.hooks.ONRELEASE and o ~= c and (od.parent == fake.root or od.parent == fake.top) and od.width == 1710 end)) do
-        try(label .. " hold release", call, e.c, "ONRELEASE", 0, 0)
-      end
-    elseif d.hooks.ONSCROLLWHEEL then
-      try(label .. " wheel", call, c, "ONSCROLLWHEEL", rnd(20) - 10)
-    end
-    if d.hooks.ONMOUSELEAVE and rnd(2) == 1 then try(label .. " leave", call, c, "ONMOUSELEAVE") end
+  local function frame()
+    try("frame draw", fake.fire, "Draw", FRAME)
+    try("frame logic", fake.fire, "Logic", { logicTick = 1 })
+    try("frame hover", fake.hover)
   end
-  local function pressLabel(label)
-    for _, e in ipairs(candidates(function(_, d) return d.hooks.ONBUTTONPRESSED and d.label == label end)) do
-      try("press " .. label, call, e.c, "ONBUTTONPRESSED", 0, 1)
-      return true
-    end
-    return pcall(fake.press, label)
+  local function key(name)
+    try("key " .. name, fake.fire, "KeyDown", { gameKey = GameKey[name] })
+    try("key " .. name, fake.fire, "KeyUp", { gameKey = GameKey[name] })
   end
-  local function key(name) try("key " .. name, fake.fire, "KeyDown", { gameKey = GameKey[name] }); try("key " .. name, fake.fire, "KeyUp", { gameKey = GameKey[name] }) end
   local tickNo = 0
   local function change()
     tickNo = tickNo + 1
@@ -344,16 +298,108 @@ return function(fake)
     end
   end
 
+  -- What can come in the middle of a drag.
+  local BETWEEN = {
+    { "another button", function() fake.down("middle") end },
+    { "right click", function() fake.down("right") end },
+    { "Esc", function() key("ESCAPE") end },
+    { "wheel", function() fake.wheel(rnd(20) - 10) end },
+    { "game change", change },
+  }
+  local function drag(label)
+    local fromX, fromY, dx, dy = fake.mouse.x, fake.mouse.y, rnd(400) - 200, rnd(300) - 150
+    local between = rnd(2) == 1 and BETWEEN[rnd(#BETWEEN)]
+    for i = 1, 3 do
+      moveTo(label .. " drag", fromX + dx * i // 3, fromY + dy * i // 3)
+      frame()
+      if i == 2 and between then
+        try(label .. " " .. between[1], between[2])
+        frame()
+        fake.mouse.menu = false
+      end
+    end
+  end
+  -- Moves the mouse to a random place on c and does what a player can with what is on top there, which c or its hover
+  -- may have put over it.
+  local function act(c, label)
+    local d, at = dataOf[c], c.xyGlobal
+    local function within(size) return rnd(math.max(1, (tonumber(size) or 1) // 1)) - 1 end
+    local onRibbon = rootOf(c) == nil
+    if not onRibbon then
+      moveTo(label, at.x + within(d.width), at.y + within(d.height))
+      c = fake.reached()
+      if c == nil then return end
+      d = dataOf[c]
+    end
+    if d.hooks.ONSELECTIONCHANGED then
+      local n = d.calls and d.calls.SetEntries and #d.calls.SetEntries[1] or d.ops and #d.ops or 1
+      local k = rnd(n)
+      if d.kind == "List" then k = k - 1 end
+      try(label .. " unpick", call, c, "ONSELECTIONCHANGED", 0, 0)
+      try(label .. " pick", call, c, "ONSELECTIONCHANGED", k, 1)
+    elseif d.hooks.ONCONTENTCHANGED then
+      local text = TEXTS[rnd(#TEXTS)]
+      d.content = text
+      fake.described[c] = nil
+      try(label .. " type", call, c, "ONCONTENTCHANGED", ui.InputFieldActionResult.CONTENT_CHANGE, text)
+      if rnd(2) == 1 then try(label .. " enter", call, c, "ONCONTENTCHANGED", ui.InputFieldActionResult.ENTER, text) end
+    elseif onRibbon then
+      try(label .. " button", call, c, "ONBUTTONPRESSED", 0, 1)
+      try(label .. " click", call, c, "ONCLICK", 0, 0)
+    elseif d.hooks.ONSCROLLWHEEL and (not d.hooks.ONCLICK or rnd(4) == 1) then
+      try(label .. " wheel", fake.wheel, rnd(20) - 10)
+    else
+      try(label .. " press", fake.down)
+      if d.hooks.ONRELEASE then drag(label) end
+      try(label .. " let go", fake.up)
+    end
+  end
+  -- Clicks the middle of c, on whatever is on top there.
+  local function click(c, label)
+    local at, d = c.xyGlobal, dataOf[c]
+    moveTo(label, at.x + d.width / 2, at.y + d.height / 2)
+    try(label .. " press", fake.down)
+    try(label .. " let go", fake.up)
+  end
+  -- Presses what reads label, on the ribbon or the plugin's layers. Returns whether that is there.
+  local function pressLabel(label)
+    for _, e in ipairs(candidates(function(_, d) return d.hooks.ONBUTTONPRESSED and d.label == label end)) do
+      try("press " .. label, call, e.c, "ONBUTTONPRESSED", 0, 1)
+      return true
+    end
+    local text = fake.find(function(_, d) return d.content == label end)
+    if text then click(text, "press " .. label) end
+    return text ~= nil
+  end
+  -- The ith shown hit area that one of files built, with what it reads and how many there are, or nil.
+  local function built(files, i)
+    local list = candidates(function(_, d)
+      for _, file in ipairs(files) do
+        if d.hooks.ONCLICK and (d.source or ""):match(file) then return true end
+      end
+      return false
+    end)
+    local c = list[i] and list[i].c
+    if c == nil then return nil end
+    local at, d = c.xyGlobal, dataOf[c]
+    local text = fake.find(function(o, od)
+      if od.parent ~= d.parent or (od.content or "") == "" then return false end
+      local p = o.xyGlobal
+      return p.x >= at.x and p.x < at.x + d.width and p.y >= at.y and p.y < at.y + d.height
+    end)
+    return c, text and dataOf[text].content or files[1] .. " " .. i, #list
+  end
+
   -- Averages of 20 steady rounds, with full collection first, for each handler.
   local function budget(label)
     for _ = 1, 60 do fake.fire("Logic", { logicTick = 1 }) end
-    fake.fire("ServerLogic"); fake.fire("Draw", {}); fake.fire("Logic", {})
+    fake.fire("ServerLogic"); fake.fire("Draw", FRAME); fake.fire("Logic", {})
     local sums = {}
     for _ = 1, 20 do
-      for _, h in ipairs({ { "tick", "ServerLogic" }, { "redraw", "Draw" }, { "logic", "Logic" }, { "frame", "Draw" } }) do
+      for _, h in ipairs({ { "tick", "ServerLogic" }, { "redraw", "Draw", FRAME }, { "logic", "Logic" }, { "frame", "Draw", FRAME } }) do
         collectgarbage(); collectgarbage("stop")
         local kb = collectgarbage("count")
-        local m = fake.measure(h[1], function() fake.fire(h[2], {}) end)
+        local m = fake.measure(h[1], function() fake.fire(h[2], h[3] or {}) end)
         kb = collectgarbage("count") - kb
         collectgarbage("restart")
         local t = sums[h[1]] or { 0, 0, 0 }; sums[h[1]] = t
@@ -374,21 +420,28 @@ return function(fake)
     return
   end
 
-  -- Every page, entry and tab once, or random clicks -----------------------------------------------------------
+  -- Every page and tab once, or random clicks -----------------------------------------------------------
   pressLabel("Options"); settle("options")
   steady("options")
-  local PAGES = { "Style", "Nameplates", "Bars", "Buffs", "Cooldown manager", "Party", "Damage meter", "Windows", "Action bars", "Manage profiles", "Game windows" }
-  local SUBS = { "Text", "Unit frames", "Out of combat", "Labels", "Settings", "Look", "Abilities", "When to show", "Display", "Ammo", "Debuffs on you", "You inflict", "Buffs on you", "Defensives", "Major", "Rotation", "Necrosis", "Cast bar", "Adrenaline", "Raid", "Duo", "Tags", "+", "New buff bar", "New bar", "Add bar" }
+  local _, _, pages = built(ROWS, 1)
+  if pages == nil then
+    errors = errors + 1
+    print("ERROR no page to open: nothing shown is built by " .. table.concat(ROWS, " or ") ..
+      ". Last log: " .. (fake.logs[#fake.logs] or "none"))
+    pages = 0
+  end
   if MODE == "sweep" then
-    for _, page in ipairs(PAGES) do
-      if pressLabel(page) then
-        settle("page " .. page); steady("page " .. page)
-        for _, sub in ipairs(SUBS) do
-          if pressLabel(sub) then settle(page .. " > " .. sub) end
-        end
-        for _, style in ipairs({ 5, 1, 8, 37 }) do
-          fake.varChange("VarPlayer", "COMBATV2_MAINHAND_STYLE", 0, style); settle(page .. " style " .. style)
-        end
+    for p = 1, pages do
+      local row, page = built(ROWS, p)
+      if row == nil then break end
+      click(row, "page " .. page); settle("page " .. page); steady("page " .. page)
+      for t = 1, 20 do
+        local tab, name = built(TABS, t)
+        if tab == nil then break end
+        click(tab, page .. " > " .. name); settle(page .. " > " .. name)
+      end
+      for _, style in ipairs({ 5, 1, 8, 37 }) do
+        fake.varChange("VarPlayer", "COMBATV2_MAINHAND_STYLE", 0, style); settle(page .. " style " .. style)
       end
     end
     pressLabel("Edit mode"); settle("edit mode"); steady("edit mode")
@@ -398,8 +451,9 @@ return function(fake)
     end
     key("ESCAPE"); settle("esc"); key("ESCAPE"); settle("esc 2"); key("ESCAPE"); settle("esc 3")
   else
-    local page = PAGES[(seed - 1) % #PAGES + 1]
-    pressLabel(page); settle("start " .. page)
+    local row, page = built(ROWS, pages > 0 and (seed - 1) % pages + 1 or 1)
+    if row then click(row, "start " .. page) end
+    settle("start " .. tostring(page))
     if seed % 5 == 0 then pressLabel("Edit mode"); settle("start edit") end
     for i = 1, STEPS do
       local list = candidates(function() return true end)
@@ -409,10 +463,7 @@ return function(fake)
       -- Mostly the options window, so its rows get worked through; anything under the ribbon rarely.
       local pick = {}
       for _, e in ipairs(list) do
-        local top = e.c
-        while dataOf[top].parent and dataOf[top].parent ~= fake.root and dataOf[top].parent ~= fake.top and dataOf[top].parent ~= ribbonLayer do top = dataOf[top].parent end
-        local onTop = dataOf[top].parent == fake.top
-        if onTop then pick[#pick + 1] = e end
+        if rootOf(e.c) == fake.top then pick[#pick + 1] = e end
       end
       if #pick < 8 then pressLabel(rnd(2) == 1 and "Options" or "Edit mode") end
       list = (#pick > 0 and rnd(6) > 1) and pick or list

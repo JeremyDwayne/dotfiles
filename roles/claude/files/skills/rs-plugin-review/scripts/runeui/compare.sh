@@ -1,6 +1,6 @@
 #!/bin/bash
 # Plays RuneUI's base and its working tree through the same walks and says where they differ: what is drawn, what of
-# the game is changed, and what is saved. Then it prints the frame budget of both. Takes about 40 seconds.
+# the game is changed, and what is saved. Then it prints the frame budget of both. Takes about a minute.
 #
 # Usage: compare.sh <plugin dir> [base ref, main] [random walks, 60]
 #
@@ -36,6 +36,7 @@ fi
 plugin=$(cd "$1" && pwd); base=${2:-main}; walks=${3:-60}
 work=$(mktemp -d "${TMPDIR:-/tmp}/runeui-walk.XXXXXX")
 mkdir -p "$work"/{base,new,saved,src/base}
+jobs=$(( $(getconf _NPROCESSORS_ONLN) / 2 ))
 git -C "$plugin" archive "$base" | tar -x -C "$work/src/base"
 ln -s "$plugin" "$work/src/new"
 
@@ -46,17 +47,19 @@ if [[ -n "$release" ]]; then
 fi
 for version in ${release:+release} base; do
   for seed in 3 7 11; do echo "$version $seed"; done
-done | xargs -P 6 -L 1 bash -c 'WALK_SAVE="$work/saved/$0-$1.lua" play "$0" "$1"'
+done | xargs -P "$jobs" -L 1 bash -c 'WALK_SAVE="$work/saved/$0-$1.lua" play "$0" "$1"'
 
 {
   echo sweep
   seq 1 "$walks"
   for f in "$work"/saved/*.lua; do echo "saved-$(basename "$f" .lua)"; done
-} | sed 's/.*/base &\nnew &/' | xargs -P 8 -L 1 bash -c 'play "$0" "$1"'
+} | sed 's/.*/base &\nnew &/' | xargs -P "$jobs" -L 1 bash -c 'play "$0" "$1"'
 
 cd "$work/new"
 steps() { grep -hE '^[0-9]+\|' "$@" || true; }
 echo "walks: $(ls ./*.txt | wc -l | tr -d ' ')  steps: $(steps ./*.txt | wc -l | tr -d ' ')  saved by: ${release:-no release}, $base"
+opened() { echo "$(grep -cE '^[0-9]+\|page ' "$1") pages and $(grep -cE '^[0-9]+\|[^|]+ > ' "$1") tabs"; }
+echo "opened by the sweep: $(opened ../base/sweep.txt) of the base, $(opened sweep.txt) of the new"
 echo "errors:"
 { grep -hE '^ERROR' ./*.txt || true; } | sort | uniq -c | sort -rn | cut -c1-200 | head -20
 echo "steady ticks that write more than the base's, in walks that match it so far:"

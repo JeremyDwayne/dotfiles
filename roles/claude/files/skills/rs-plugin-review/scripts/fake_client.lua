@@ -24,6 +24,12 @@
 --     fake.checkbox("hideCastBar")   -- toggles a choice on the shown PrettyUI checkbox
 --     fake.confirm("cancel")         -- answers an open PrettyUI confirm
 --     fake.key("ESCAPE")
+--     fake.moveTo(620, 380)          -- a drag by the mouse, which finds hit areas as the client does
+--     fake.down()                    -- fake.down("right") opens the game's menu
+--     fake.moveTo(700, 380)
+--     fake.fire("Draw", { timeDeltaSecs = 0.03 })
+--     fake.hover()                   -- after a frame or tick that can move something under the mouse
+--     fake.up()
 --     fake.shutdown()
 --   end
 --
@@ -34,8 +40,12 @@
 --   inventory's GetSlots, are not counted.
 -- - Allocation is everything Lua allocates inside a measurement, the scenario's own code included, so build
 --   payloads and tables before calling fake.measure. The helpers below reuse prebuilt payloads.
--- - SetPos keeps x and y as given and stores the anchors beside them. Resolved screen positions, layout and
---   rendering are not modelled, and nothing fires ONMOUSELEAVE when a hovered component hides.
+-- - xyGlobal adds up each parent's SetPos, with the share of the size its parent has then. Text layout and rendering
+--   are not modelled.
+-- - fake.moveTo, fake.down, fake.up and fake.wheel work the top hit area under the mouse, on what the layers it is in
+--   leave of it. It hears ONRELEASE with the button, or with it still down as the mouse leaves it, and not once it is
+--   hidden or after a right click. The game's own interfaces take no press. fake.hook and fake.press run a hook
+--   wherever the mouse is.
 -- - id.Sprite, id.Interface, id.Inv and id.Component names resolve to the client's numbers from the
 --   runescape-plugin-api skill's name dumps, nil for a name they lack.
 -- - Config and param values are auto tables: any config.<Type>.<Name> or other id path is a cached table whose
@@ -166,7 +176,17 @@ local function method(name)
       data.x, data.y, data.anchorX, data.anchorY = x, y, anchorX, anchorY
     end
   elseif name == "SetSize" then
-    m = function(self, w, h, pw, ph) wrote(name, self); remember(dataOf[self], "width"); remember(dataOf[self], "height"); dataOf[self].width, dataOf[self].height = w, h; dataOf[self].sizeArgs = { w, h, pw or 0, ph or 0 } end
+    -- pw and ph are shares of the parent's size, added to w and h.
+    m = function(self, w, h, pw, ph)
+      wrote(name, self)
+      local data = dataOf[self]
+      local parent = dataOf[data.parent] or {}
+      local function whole(own, share, of) return share and share ~= 0 and type(of) == "number" and own + share * of or own end
+      remember(data, "width")
+      remember(data, "height")
+      data.width, data.height = whole(w, pw, parent.width), whole(h, ph, parent.height)
+      data.sizeArgs = { w, h, pw or 0, ph or 0 }
+    end
   elseif name == "SetWidth" then
     m = function(self, w) wrote(name, self); dataOf[self].width = w end
   elseif name == "SetHeight" then
@@ -183,6 +203,14 @@ local function method(name)
           return
         end
         c = dataOf[c].parent
+      end
+      local siblings = (dataOf[dataOf[self].parent] or {}).children or {}
+      for i, sibling in ipairs(siblings) do
+        if sibling == self then
+          table.remove(siblings, i)
+          siblings[#siblings + 1] = self
+          break
+        end
       end
     end
   elseif name == "Destroy" then
@@ -228,21 +256,28 @@ local function method(name)
   return m
 end
 
+-- How far right and down of its parent's corner a component with data d is.
+local function offset(d)
+  local at, parent = d.posArgs, dataOf[d.parent] or {}
+  if at == nil then return 0, 0 end
+  local function axis(own, share, of)
+    return type(own) == "number" and own + (type(of) == "number" and share * of or 0) or 0
+  end
+  return axis(at[1], at[3], parent.width), axis(at[2], at[4], parent.height)
+end
+
 -- The place of a plugin component: in its parent for x and y, on the screen for xyGlobal.
 local function resolved(c, k)
-  local data = dataOf[c]
-  local function axis(d, pos, share, size)
-    local parent = dataOf[d.parent]
-    local at = d.posArgs or { 0, 0, 0, 0, 0, 0 }
-    if type(at[pos]) ~= "number" then return 0 end
-    return at[pos] + (parent and type(parent[size]) == "number" and at[share] * parent[size] or 0)
+  local d = dataOf[c]
+  if k ~= "xyGlobal" then
+    if d.posArgs == nil then return d[k] end
+    local x, y = offset(d)
+    return k == "x" and x or y
   end
-  if k == "x" then return data.posArgs and axis(data, 1, 3, "width") or data.x end
-  if k == "y" then return data.posArgs and axis(data, 2, 4, "height") or data.y end
-  local x, y, d = 0, 0, data
+  local x, y = 0, 0
   while d ~= nil do
-    x, y = x + axis(d, 1, 3, "width"), y + axis(d, 2, 4, "height")
-    d = dataOf[d.parent]
+    local dx, dy = offset(d)
+    x, y, d = x + dx, y + dy, dataOf[d.parent]
   end
   return { x = x, y = y }
 end
@@ -314,7 +349,7 @@ local fake = {
   handlers = handlers,
   auto = auto,
   player = { available = true, entity = { displayName = "Player" } },
-  mouse = { x = 0, y = 0 },
+  mouse = { x = 0, y = 0, menu = false }, -- where it is, and whether the game's right click menu is open
   inventories = {}, -- [inventory id] = an Inventory proxy, such as { GetSlots = function() return {} end }
   configs = {},     -- [config type name][id] = what config.<Type>.FromID(id) returns
   db = db,
@@ -390,6 +425,7 @@ _G.Player = {
   GetEntity = function() return fake.player.available and fake.player.entity or nil end,
 }
 _G.Mouse = { GetX = function() return fake.mouse.x end, GetY = function() return fake.mouse.y end }
+_G.MiniMenu = { IsOpen = function() return fake.mouse.menu end }
 _G.Inventory = { Find = function(invID) stats.reads = stats.reads + 1; return fake.inventories[invID] end }
 _G.config = setmetatable({}, { __index = function(t, typeName)
   local configType = setmetatable({
@@ -805,6 +841,133 @@ function fake.press(label)
   end
   assert(hit, "nothing to click under " .. label)
   return fake.hook(hit, "ONCLICK", 0, 0, "press " .. label)
+end
+
+-- Mouse ------------------------------------------------------------------------------------------------
+
+-- What the button holds and what hears the mouse, in drawing order.
+local pressed, heard = nil, {}
+
+-- Whether c takes a press and keeps it from what is under it: a hit area, or one of the client's own controls.
+local CONTROLS = { Button = true, Check = true, List = true, InputField = true, RadioGroup = true }
+local function takesPress(c)
+  return dataOf[c].clickthrough == false or CONTROLS[dataOf[c].kind] == true
+end
+
+-- The shown plugin components under the mouse in drawing order, the last on top. A layer cuts what it holds to its
+-- own box, unless it has no size.
+local function underMouse()
+  local mx, my, list = fake.mouse.x, fake.mouse.y, {}
+  local function visit(c, left, top)
+    local d = dataOf[c]
+    if d.hidden or d.destroyed then return end
+    local x, y = offset(d)
+    left, top = left + x, top + y
+    local w, h = tonumber(d.width) or 0, tonumber(d.height) or 0
+    local inside = mx >= left and mx < left + w and my >= top and my < top + h
+    if inside then list[#list + 1] = c end
+    if inside or w == 0 and h == 0 then
+      for _, child in ipairs(d.children) do visit(child, left, top) end
+    end
+  end
+  if fake.bottom then visit(fake.bottom, 0, 0) end
+  visit(root, 0, 0)
+  if fake.top then visit(fake.top, 0, 0) end
+  return list
+end
+
+-- What takes a press where the mouse is, or nil, and what hears the mouse there: that and all drawn over it.
+function fake.reached()
+  local top, over = nil, {}
+  for _, c in ipairs(underMouse()) do
+    if takesPress(c) then top, over = c, {} end
+    over[#over + 1] = c
+  end
+  return top, over
+end
+
+-- Runs hook of c with a and b, or with where the mouse is on c, as the client does only while c is shown. Returns
+-- whether c has that hook.
+local function hear(c, hook, a, b)
+  local listeners = dataOf[c].hooks[hook]
+  if listeners == nil or not fake.shown(c) then return false end
+  if a == nil then
+    local at = c.xyGlobal
+    a, b = fake.mouse.x - at.x, fake.mouse.y - at.y
+  end
+  for _, ref in ipairs(sortedKeys(listeners)) do listeners[ref](c, a, b) end
+  return true
+end
+
+-- Tells what the mouse left and what it reached since the last time, until what they do about that puts nothing else
+-- under it.
+function fake.hover()
+  for _ = 1, 30 do
+    local before, _, now = heard, fake.reached()
+    local had, has, changed = {}, {}, false
+    for _, c in ipairs(before) do had[c] = true end
+    for _, c in ipairs(now) do has[c] = true end
+    heard = now
+    for _, c in ipairs(before) do
+      if not has[c] then changed = hear(c, "ONMOUSELEAVE") or changed end
+    end
+    for _, c in ipairs(now) do
+      if not had[c] then changed = hear(c, "ONMOUSEOVER") or changed end
+    end
+    if not changed then return end
+  end
+  error("what is under the mouse at " .. fake.mouse.x .. "," .. fake.mouse.y .. " never settles")
+end
+
+-- Lets go of the button.
+function fake.up()
+  local c = pressed
+  pressed = nil
+  if c ~= nil then hear(c, "ONRELEASE") end
+  fake.hover()
+end
+
+-- Moves the mouse to x, y at once, as between two frames. As the mouse leaves what is pressed the client lets go of
+-- that, and a hit area under it that the mouse leaves hears a release too, though it was never pressed.
+function fake.moveTo(x, y)
+  local before = pressed and underMouse() or {}
+  fake.mouse.x, fake.mouse.y = x, y
+  if pressed ~= nil then
+    local now = {}
+    for _, c in ipairs(underMouse()) do now[c] = true end
+    for _, c in ipairs(before) do
+      if c ~= pressed and not now[c] and takesPress(c) then hear(c, "ONRELEASE") end
+    end
+    if not now[pressed] then fake.up() end
+  end
+  fake.hover()
+end
+
+-- Presses the "left" button, "right" or "middle" where the mouse is. No hook is told which. A right one opens the
+-- game's menu until the next press, and what it pressed hears no release. A press while another is held stands for a
+-- second button, which nobody has yet seen the client send.
+function fake.down(button)
+  local c = fake.reached()
+  pressed, fake.mouse.menu = c, false
+  if c ~= nil then
+    local d = dataOf[c]
+    hear(c, "ONCLICK")
+    if d.kind == "Check" then
+      d.value, described[c] = not d.value, nil
+      hear(c, "ONBUTTONPRESSED", d.value and 1 or 0, d.value and 0 or 1)
+    elseif d.kind == "Button" then
+      hear(c, "ONBUTTONPRESSED", 0, 1)
+    end
+  end
+  if button == "right" then pressed, fake.mouse.menu = nil, true end
+  fake.hover()
+end
+
+-- Turns the wheel by delta, down when positive.
+function fake.wheel(delta)
+  local c = fake.reached()
+  if c ~= nil then hear(c, "ONSCROLLWHEEL", delta) end
+  fake.hover()
 end
 
 -- Runs PluginShutdown, then lists plugin components still on the plugin layer and every game component

@@ -222,7 +222,6 @@ return function(fake)
     GetFocusPosition = function() return { x = 5120, y = 0, z = 5120 } end }
   _G.Vector3 = { new = function(x, y, z) return { x = x, y = y, z = z } end }
   _G.ScreenConvert = { Vector3ToScreen = function(v) return { x = v.x / 6, y = 600 - v.y / 10 } end }
-  _G.MiniMenu = { IsOpen = function() return false end }
   _G.Plugin = { resources = { ribbon = { loaded = true }, ring = { loaded = true } } }
   _G.Player.GetLevelCapped = function() return 99 end
   rawset(config, "Obj", { FromID = function(i)
