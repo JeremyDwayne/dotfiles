@@ -24,6 +24,7 @@
 --     fake.checkbox("hideCastBar")   -- toggles a choice on the shown PrettyUI checkbox
 --     fake.confirm("cancel")         -- answers an open PrettyUI confirm
 --     fake.key("ESCAPE")
+--     print((fake.hooksOnDestroyed())) -- callbacks still subscribed on destroyed components
 --     fake.moveTo(620, 380)          -- a drag by the mouse, which finds hit areas as the client does
 --     fake.down()                    -- fake.down("right") opens the game's menu
 --     fake.moveTo(700, 380)
@@ -47,7 +48,8 @@
 --   hidden or after a right click. The game's own interfaces take no press. fake.hook and fake.press run a hook
 --   wherever the mouse is.
 -- - id.Sprite, id.Interface, id.Inv and id.Component names resolve to the client's numbers from the
---   runescape-plugin-api skill's name dumps, nil for a name they lack.
+--   runescape-plugin-api skill's name dumps, nil for a name they lack. The client may give -1 instead, so try a
+--   missing name as both: id.Component.<NAME> = -1 before fake.load().
 -- - Config and param values are auto tables: any config.<Type>.<Name> or other id path is a cached table whose
 --   tostring is its path, so equality works. Put structs in fake.configs.Struct[id] for FromID.
 
@@ -153,6 +155,25 @@ local function remember(data, field)
   if data.before ~= nil and data.before[field] == nil then data.before[field] = { value = data[field] } end
 end
 
+-- The plugin lines that led to a constructor or Subscribe call, innermost first, such as
+-- "src/draw.lua:88 < src/view.lua:155", for finding a component or a callback by the code that made it.
+local function callerSource()
+  local frames = {}
+  for level = 3, 12 do
+    local info = debug.getinfo(level, "Sl")
+    if info == nil or #frames == 3 then break end
+    local file = info.source:sub(2)
+    if info.currentline > 0 and not file:match("fake_client%.lua$") then
+      if file:sub(1, #pluginDir + 1) == pluginDir .. "/" then file = file:sub(#pluginDir + 2) end
+      frames[#frames + 1] = file .. ":" .. info.currentline
+    end
+  end
+  return table.concat(frames, " < ")
+end
+
+-- Where each callback was subscribed, by the listeners table that holds it and then by its id there.
+local hookSources = setmetatable({}, { __mode = "k" })
+
 local methods = {}
 local function method(name)
   if methods[name] then return methods[name] end
@@ -164,6 +185,16 @@ local function method(name)
       local listeners = dataOf[self].hooks[hookName] or {}
       if b ~= nil then listeners[a] = b else listeners[""] = a end
       dataOf[self].hooks[hookName] = listeners
+      hookSources[listeners] = hookSources[listeners] or {}
+      hookSources[listeners][b ~= nil and a or ""] = callerSource()
+      described[self] = nil
+    end
+  elseif name == "Unsubscribe" or name == "UnsubscribeAll" then
+    -- Unsubscribe(hook) or Unsubscribe(hook, id) drops one listener, UnsubscribeAll(hook) every one.
+    m = function(self, hook, ref)
+      local hooks, hookName = dataOf[self].hooks, tostring(hook):match("[^.]+$")
+      if hooks[hookName] ~= nil and name == "Unsubscribe" then hooks[hookName][ref or ""] = nil end
+      if name == "UnsubscribeAll" or next(hooks[hookName] or {}) == nil then hooks[hookName] = nil end
       described[self] = nil
     end
   elseif name == "SetPos" then
@@ -306,22 +337,6 @@ local componentMeta = {
     data[k] = v
   end,
 }
-
--- The plugin lines that led to the constructor call, innermost first, such as
--- "src/draw.lua:88 < src/view.lua:155", for finding a component by the code that built it.
-local function callerSource()
-  local frames = {}
-  for level = 3, 12 do
-    local info = debug.getinfo(level, "Sl")
-    if info == nil or #frames == 3 then break end
-    local file = info.source:sub(2)
-    if info.currentline > 0 and not file:match("fake_client%.lua$") then
-      if file:sub(1, #pluginDir + 1) == pluginDir .. "/" then file = file:sub(#pluginDir + 2) end
-      frames[#frames + 1] = file .. ":" .. info.currentline
-    end
-  end
-  return table.concat(frames, " < ")
-end
 
 local function newComponent(kind, parent, fields)
   local c = setmetatable({}, componentMeta)
@@ -476,8 +491,8 @@ _G.ui = setmetatable({
 end })
 
 -- id.Sprite, id.Interface, id.Inv and id.Component resolve a name to the client's number from the name dumps in the
--- runescape-plugin-api skill, and to nil for a name the dumps lack, as the client gives a missing name. The two
--- root layers stay auto values, so they find the fake root. Every other id path is an auto value.
+-- runescape-plugin-api skill, and to nil for a name the dumps lack. The two root layers stay auto values, so they
+-- find the fake root. Every other id path is an auto value.
 local NAME_DUMPS = (os.getenv("HOME") or "") .. "/.claude/skills/runescape-plugin-api/references/observed/names/"
 local ID_COLUMNS = {
   Sprite = { "Sprite.tsv", 1, 2 },
@@ -716,6 +731,30 @@ function fake.writesBySource()
   for _, row in pairs(rows) do list[#list + 1] = row end
   table.sort(list, function(a, b) return a.writes > b.writes end)
   return list
+end
+
+-- The callbacks still subscribed on destroyed plugin components: how many, then a sorted list of { source, count } by
+-- the code that subscribed them.
+function fake.hooksOnDestroyed()
+  local total, bySource = 0, {}
+  for _, c in ipairs(created) do
+    if dataOf[c].destroyed then
+      for _, listeners in rawpairs(dataOf[c].hooks) do
+        for ref in rawpairs(listeners) do
+          local source = hookSources[listeners][ref]
+          total = total + 1
+          bySource[source] = (bySource[source] or 0) + 1
+        end
+      end
+    end
+  end
+  local list = {}
+  for source, count in rawpairs(bySource) do list[#list + 1] = { source = source, count = count } end
+  table.sort(list, function(a, b)
+    if a.count ~= b.count then return a.count > b.count end
+    return a.source < b.source
+  end)
+  return total, list
 end
 
 -- Whether c and every parent it has are shown and not destroyed.
@@ -971,8 +1010,14 @@ function fake.wheel(delta)
 end
 
 -- Runs PluginShutdown, then lists plugin components still on the plugin layer and every game component
--- property the plugin wrote that no longer holds its value from before the first write.
+-- property the plugin wrote that no longer holds its value from before the first write. First it prints what
+-- fake.hooksOnDestroyed counts, since the shutdown itself destroys the rest.
 function fake.shutdown()
+  local total, bySource = fake.hooksOnDestroyed()
+  print(string.format("before PluginShutdown: %d callbacks subscribed on destroyed components", total))
+  for i = 1, math.min(10, #bySource) do
+    print(string.format("    %5d  %s", bySource[i].count, bySource[i].source))
+  end
   if type(rawget(_G, "PluginShutdown")) == "function" then PluginShutdown() end
   local left = 0
   for _, child in ipairs(dataOf[root].children) do

@@ -5,7 +5,7 @@ Read during step 5 with `runescape-plugin-api` loaded. The rule: every API name 
 ## Call forms
 
 - Events take a dot call with a reference name: `Event.X.Subscribe("name", fn)`. A name is unique per event per plugin, and reusing one silently replaces the earlier handler. Check each new name against the others on the same event.
-- Component methods and hooks take a colon: `c:SetPos(x, y)`, `c:Subscribe(ui.Hook.ONCLICK, fn)`. A hook on a game component subscribes by name, `c:Subscribe(hook, name, fn)`, and `c:Unsubscribe(hook, name)` drops it on shutdown.
+- Component methods and hooks take a colon: `c:SetPos(x, y)`, `c:Subscribe(ui.Hook.ONCLICK, fn)`. A hook on a game component subscribes by name, `c:Subscribe(hook, name, fn)`, and `c:Unsubscribe(hook, name)` drops it on shutdown. Without a name, `c:Unsubscribe(hook)` drops the unnamed listener, and `c:UnsubscribeAll(hook)` drops all of the plugin's.
 - Static functions take a dot: `Player.IsAvailable()`, `Mouse.GetX()`, `Inventory.Find(id)`, `config.Struct.FromID(id)`.
 - Singletons with methods take a colon: `ui.Interfaces:GetComponent(...)`, `PersistentDB:GetStructuredData(key)`.
 - `ui.Interfaces:GetComponent` refuses a nil in any argument given and raises "no matching function call". A top-level layer takes its id alone, a static component two ids and a dynamic child four. Check that no call site can pass nil.
@@ -24,6 +24,7 @@ Read during step 5 with `runescape-plugin-api` loaded. The rule: every API name 
 - `main.lua` reruns on every `prl` and on enable. Module state starts fresh, and anything that must survive goes through PersistentDB.
 - `PluginShutdown` destroys every component the plugin put on the plugin layer. It also restores every game interface property the plugin changed, such as alpha, hidden, colour or text, and drops every hook it put on a game component. Check that each write to a game component has a restore path, including turning the option off mid-session. The fake client's `fake.shutdown()` lists what was left.
 - A game interface the plugin changes can reload and reset itself. A cheap per-tick check reapplies the change; it must not rescan the whole interface every tick.
+- Callbacks go with their component. Does anything built and destroyed more than once, such as a page, a popup, a row or a tile, unsubscribe its hooks and its children's before `Destroy`? The one function that destroys should do it, so look for direct `:Destroy()` calls that skip it. The fake client's `fake.hooksOnDestroyed()` counts the callbacks left behind, by the code that subscribed them. Whether the client frees them itself is unconfirmed, so a count that grows with each click or redraw is reported as unverified. The `prl` check is a weak table of callbacks, counted after their components are destroyed and Lua has collected. If the client keeps them, growth in play is MAJOR and growth in a window MINOR.
 - A hook on a client-owned component, such as the ribbon layer from `ContentLayerReady`, fires each time the client builds that layer. Its handler must not pile up state across calls.
 
 ## Components
