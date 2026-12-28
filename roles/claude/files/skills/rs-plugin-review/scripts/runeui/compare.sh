@@ -74,7 +74,7 @@ done | head
 echo "left after shutdown:"
 { grep -hE 'not destroyed|left on|left changed|WARNING' ./*.txt || true; } | { grep -vE ': 0( |$)' || true; } | sort | uniq -c | sort -rn | head
 callbacks() { sed -n 's/^before PluginShutdown: \([0-9]*\) callbacks.*/\1/p' "$1"; }
-echo "callbacks the sweep left on destroyed components: $(callbacks ../base/sweep.txt) of the base, $(callbacks sweep.txt) of the new"
+echo "callbacks on destroyed components that still hold something after the sweep: $(callbacks ../base/sweep.txt) of the base, $(callbacks sweep.txt) of the new"
 echo "what differs, by the walks it differs in and the first step of the first:"
 for f in *.txt; do
   paste -d '#' <(steps "../base/$f") <(steps "$f") | awk -F'#' -v walk="${f%.txt}" '

@@ -237,7 +237,9 @@ return function(fake)
   end
   local function call(c, hook, ...)
     if not fake.shown(c) then return end
-    for _, ref in ipairs(fake.sortedKeys(dataOf[c].hooks[hook] or {})) do dataOf[c].hooks[hook][ref](c, ...) end
+    for _, ref in ipairs(fake.sortedKeys(dataOf[c].hooks[hook] or {})) do
+      fake.runCallback(c, dataOf[c].hooks[hook][ref], ...)
+    end
   end
   -- The root layer c is on, or nil for one on the ribbon's, which the mouse does not know.
   local function rootOf(c)

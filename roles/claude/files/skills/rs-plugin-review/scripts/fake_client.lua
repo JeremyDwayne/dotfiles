@@ -24,7 +24,7 @@
 --     fake.checkbox("hideCastBar")   -- toggles a choice on the shown PrettyUI checkbox
 --     fake.confirm("cancel")         -- answers an open PrettyUI confirm
 --     fake.key("ESCAPE")
---     print((fake.hooksOnDestroyed())) -- callbacks still subscribed on destroyed components
+--     print((fake.hooksOnDestroyed())) -- callbacks on destroyed components that still hold something
 --     fake.moveTo(620, 380)          -- a drag by the mouse, which finds hit areas as the client does
 --     fake.down()                    -- fake.down("right") opens the game's menu
 --     fake.moveTo(700, 380)
@@ -174,6 +174,15 @@ end
 -- Where each callback was subscribed, by the listeners table that holds it and then by its id there.
 local hookSources = setmetatable({}, { __mode = "k" })
 
+-- How many callbacks of each component are running.
+local running = setmetatable({}, { __mode = "k" })
+
+local function runCallback(c, fn, a, b)
+  running[c] = (running[c] or 0) + 1
+  fn(c, a, b)
+  running[c] = running[c] - 1
+end
+
 local methods = {}
 local function method(name)
   if methods[name] then return methods[name] end
@@ -195,6 +204,10 @@ local function method(name)
     m = function(self, hook, ref)
       local hooks, hookName = dataOf[self].hooks, tostring(hook):match("[^.]+$")
       if next(hooks) == nil then error("Component doesn't have any active hooks", 2) end
+      -- A plugin component's own callback that did this, and then destroyed the component, closed the game.
+      if ref == nil and (running[self] or 0) > 0 then
+        error("the game closes: a component's own callback unsubscribed it", 2)
+      end
       if hooks[hookName] ~= nil and name == "Unsubscribe" then hooks[hookName][ref or ""] = nil end
       if name == "UnsubscribeAll" or next(hooks[hookName] or {}) == nil then hooks[hookName] = nil end
       described[self] = nil
@@ -361,6 +374,7 @@ local fake = {
   dataOf = dataOf,
   gameComponents = gameComponents,
   sortedKeys = sortedKeys,
+  runCallback = runCallback,
   -- Makes pairs give one order every run, so two runs compare. It allocates, so leave it out when measuring KB.
   repeatable = function() pairs = sortedPairs end,
   handlers = handlers,
@@ -736,17 +750,30 @@ function fake.writesBySource()
   return list
 end
 
--- The callbacks still subscribed on destroyed plugin components: how many, then a sorted list of { source, count } by
--- the code that subscribed them.
+-- Whether callback fn holds a function, a component or a table with anything in it, apart from the globals.
+local function holds(fn)
+  for i = 1, math.huge do
+    local name, value = debug.getupvalue(fn, i)
+    if name == nil then return false end
+    local kind = type(value)
+    if kind == "function" or kind == "userdata" then return true end
+    if kind == "table" and value ~= _G and (getmetatable(value) ~= nil or next(value) ~= nil) then return true end
+  end
+end
+
+-- The callbacks on destroyed plugin components that still hold something, as the client keeps them: how many, then a
+-- sorted list of { source, count } by the code that subscribed them.
 function fake.hooksOnDestroyed()
   local total, bySource = 0, {}
   for _, c in ipairs(created) do
     if dataOf[c].destroyed then
       for _, listeners in rawpairs(dataOf[c].hooks) do
-        for ref in rawpairs(listeners) do
-          local source = hookSources[listeners][ref]
-          total = total + 1
-          bySource[source] = (bySource[source] or 0) + 1
+        for ref, fn in rawpairs(listeners) do
+          if holds(fn) then
+            local source = hookSources[listeners][ref]
+            total = total + 1
+            bySource[source] = (bySource[source] or 0) + 1
+          end
         end
       end
     end
@@ -866,7 +893,7 @@ function fake.hook(c, hook, x, y, label)
   local listeners = dataOf[c].hooks[hook]
   assert(listeners, "component has no " .. hook .. " hook: " .. tostring(dataOf[c].source))
   return fake.measure(label or hook, function()
-    for _, fn in pairs(listeners) do fn(c, x or 0, y or 0) end
+    for _, fn in pairs(listeners) do runCallback(c, fn, x or 0, y or 0) end
   end)
 end
 
@@ -937,7 +964,7 @@ local function hear(c, hook, a, b)
     local at = c.xyGlobal
     a, b = fake.mouse.x - at.x, fake.mouse.y - at.y
   end
-  for _, ref in ipairs(sortedKeys(listeners)) do listeners[ref](c, a, b) end
+  for _, ref in ipairs(sortedKeys(listeners)) do runCallback(c, listeners[ref], a, b) end
   return true
 end
 
@@ -1017,7 +1044,7 @@ end
 -- fake.hooksOnDestroyed counts, since the shutdown itself destroys the rest.
 function fake.shutdown()
   local total, bySource = fake.hooksOnDestroyed()
-  print(string.format("before PluginShutdown: %d callbacks subscribed on destroyed components", total))
+  print(string.format("before PluginShutdown: %d callbacks on destroyed components still hold something", total))
   for i = 1, math.min(10, #bySource) do
     print(string.format("    %5d  %s", bySource[i].count, bySource[i].source))
   end
