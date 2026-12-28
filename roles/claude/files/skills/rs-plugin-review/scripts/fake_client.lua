@@ -48,8 +48,8 @@
 --   hidden or after a right click. The game's own interfaces take no press. fake.hook and fake.press run a hook
 --   wherever the mouse is.
 -- - id.Sprite, id.Interface, id.Inv and id.Component names resolve to the client's numbers from the
---   runescape-plugin-api skill's name dumps, nil for a name they lack. The client may give -1 instead, so try a
---   missing name as both: id.Component.<NAME> = -1 before fake.load().
+--   runescape-plugin-api skill's name dumps. A name they lack gives -1, as the client gives it, so to try one missing
+--   set id.Component.<NAME> = nil before fake.load(). Without a dump every name of its kind gives nil.
 -- - Config and param values are auto tables: any config.<Type>.<Name> or other id path is a cached table whose
 --   tostring is its path, so equality works. Put structs in fake.configs.Struct[id] for FromID.
 
@@ -190,9 +190,11 @@ local function method(name)
       described[self] = nil
     end
   elseif name == "Unsubscribe" or name == "UnsubscribeAll" then
-    -- Unsubscribe(hook) or Unsubscribe(hook, id) drops one listener, UnsubscribeAll(hook) every one.
+    -- Unsubscribe(hook) or Unsubscribe(hook, id) drops one listener, UnsubscribeAll(hook) every one. Both raise on a
+    -- component without any, as the client does.
     m = function(self, hook, ref)
       local hooks, hookName = dataOf[self].hooks, tostring(hook):match("[^.]+$")
+      if next(hooks) == nil then error("Component doesn't have any active hooks", 2) end
       if hooks[hookName] ~= nil and name == "Unsubscribe" then hooks[hookName][ref or ""] = nil end
       if name == "UnsubscribeAll" or next(hooks[hookName] or {}) == nil then hooks[hookName] = nil end
       described[self] = nil
@@ -491,7 +493,7 @@ _G.ui = setmetatable({
 end })
 
 -- id.Sprite, id.Interface, id.Inv and id.Component resolve a name to the client's number from the name dumps in the
--- runescape-plugin-api skill, and to nil for a name the dumps lack. The two root layers stay auto values, so they
+-- runescape-plugin-api skill, and to -1 for a name the dumps lack. The two root layers stay auto values, so they
 -- find the fake root. Every other id path is an auto value.
 local NAME_DUMPS = (os.getenv("HOME") or "") .. "/.claude/skills/runescape-plugin-api/references/observed/names/"
 local ID_COLUMNS = {
@@ -514,6 +516,7 @@ local function idTable(kind)
       if n ~= nil then ids[fields[columns[3]]] = n end
     end
     file:close()
+    setmetatable(ids, { __index = function() return -1 end })
   end
   ids.TOPLEVEL_V2__PLUGIN_BUILD_LAYER_TOP = kind == "Component" and PLUGIN_LAYER or nil
   ids.TOPLEVEL_V2__GAME_AREA = kind == "Component" and GAME_AREA or nil
