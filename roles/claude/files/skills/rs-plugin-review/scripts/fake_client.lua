@@ -31,6 +31,8 @@
 --     fake.fire("Draw", { timeDeltaSecs = 0.03 })
 --     fake.hover()                   -- after a frame or tick that can move something under the mouse
 --     fake.up()
+--     print(fake.calls(function() fake.fire("ServerLogic") end)[1].source) -- what one tick called most
+--     print(fake.heap())             -- the KB still held, such as after a window closed
 --     fake.shutdown()
 --   end
 --
@@ -38,7 +40,7 @@
 -- - Writes are property assignments and Set*, Add*, Clear, Move*, Align*, Destroy, UpdateLayout and Remove*
 --   calls on any component. Client reads are game component property reads and method calls, var reads,
 --   GetComponent, Inventory.Find and config FromID. Reads inside scenario-supplied proxies, such as an
---   inventory's GetSlots, are not counted.
+--   inventory's GetSlots, count only where the scenario wraps the proxy in fake.counted.
 -- - Allocation is everything Lua allocates inside a measurement, the scenario's own code included, so build
 --   payloads and tables before calling fake.measure. The helpers below reuse prebuilt payloads.
 -- - xyGlobal adds up each parent's SetPos, with the share of the size its parent has then. Text layout and rendering
@@ -824,6 +826,68 @@ function fake.measure(label, fn)
   collectgarbage("restart")
   report(label)
   return stats
+end
+
+-- t as the client would hand it over: each read of a field counts as a client read. For the players, NPCs and items a
+-- scenario puts in view, and the tables inside them.
+function fake.counted(t)
+  return setmetatable({}, { __index = function(_, k)
+    stats.reads = stats.reads + 1
+    return t[k]
+  end })
+end
+
+-- Runs fn and returns how often it called each of the plugin's functions, the most called first, as a list of
+-- { source, line, calls }, line being the one that defines it. Finds what one tick builds more than once, which writes
+-- cannot show where a plugin skips those that change nothing.
+function fake.calls(fn)
+  local list, byPlace, inside = {}, {}, "@" .. pluginDir .. "/"
+  debug.sethook(function()
+    local info = debug.getinfo(2, "S")
+    if info.source:sub(1, #inside) ~= inside then return end
+    local file, at = info.source:sub(2), info.linedefined
+    local row = byPlace[file .. ":" .. at]
+    if row == nil then
+      row = { source = file:sub(#inside) .. ":" .. at, line = "", calls = 0, file = file, at = at }
+      byPlace[file .. ":" .. at], list[#list + 1] = row, row
+    end
+    row.calls = row.calls + 1
+  end, "c")
+  fn()
+  debug.sethook()
+  for _, row in ipairs(list) do
+    local n = 0
+    for text in io.lines(row.file) do
+      n = n + 1
+      if n == row.at then row.line = text:match("^%s*(.*)") break end
+    end
+  end
+  table.sort(list, function(a, b)
+    if a.calls ~= b.calls then return a.calls > b.calls end
+    return a.source < b.source
+  end)
+  return list
+end
+
+-- The KB held after a full collection. It first forgets the destroyed components, which only this fake lists, so one
+-- still counted is held by the plugin. fake.hooksOnDestroyed knows none of those afterwards, so call that before it.
+function fake.heap()
+  local function keep(list)
+    local kept = 0
+    for i = 1, #list do
+      local c = list[i]
+      list[i] = nil
+      if not dataOf[c].destroyed then
+        kept = kept + 1
+        list[kept] = c
+      end
+    end
+  end
+  keep(created)
+  for _, data in rawpairs(dataOf) do keep(data.children) end
+  collectgarbage()
+  collectgarbage()
+  return collectgarbage("count")
 end
 
 -- Calls every handler subscribed to Event.<name> with payload, unmeasured.

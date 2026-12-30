@@ -2,15 +2,20 @@
 -- it prints a hash of what is drawn, what of the game is changed and what is saved. compare.sh runs it.
 --
 -- Usage: WALK_MODE=<mode> lua5.4 ../fake_client.lua <plugin dir> walk.lua, from this folder's path in WALK_HERE.
---   sweep   opens every page and tab once, then edit mode
+--   sweep   opens every page and tab once and the guided setup, goes through a boss fight with late frames, then edits
 --   random  WALK_STEPS random clicks, drags, typing and game changes, chosen by WALK_SEED. Another mouse button, the
 --           game's menu, the wheel, Esc or a game change comes in the middle of every second drag or so
---   budget  the writes, client reads and KB of each handler on a tick where nothing changed, at rest and in a fight
--- WALK_DB starts from a saved file, WALK_SAVE writes one, and WALK_DUMP=<step> writes what a step drew to WALK_OUT.
+--   budget  the writes, client reads and KB of each handler on a tick where nothing changed, at rest, in a fight and in
+--           a crowd of 200, then those of a tick with a cast and how often it built the cooldown bars, then the KB held
+--           before and after every page of the options has been open
+-- WALK_DB starts from a saved file with the names over players turned on, which new players have off, WALK_SAVE writes
+-- one, and WALK_DUMP=<step> writes what a step drew to WALK_OUT.
 local HERE = os.getenv("WALK_HERE")
 -- The files that build the sidebar's rows, the second in versions up to 1.0.0, and the tabs over a page. What they
 -- built says which pages there are, so change these when one of the files is renamed.
 local ROWS, TABS = { "/modulelist%.lua", "/pagenav%.lua" }, { "/tabstrip%.lua" }
+-- The file whose update builds the cooldown bars.
+local BARS = "^src/hud/cooldownbars%.lua"
 -- The window the fake client gives the plugin.
 local SCREEN_W, SCREEN_H = 1710, 1041
 local MODE = os.getenv("WALK_MODE") or "sweep"
@@ -19,6 +24,8 @@ local DUMP = os.getenv("WALK_DUMP")
 local seed = tonumber(os.getenv("WALK_SEED") or "1")
 -- What every Event.Draw is sent, as the client does: the seconds since the last frame.
 local FRAME = { timeDeltaSecs = 0.03 }
+-- The logic ticks before a late frame, 0.3 s of them.
+local LATE_TICKS = 15
 
 return function(fake)
   if MODE ~= "budget" then fake.repeatable() end
@@ -31,7 +38,13 @@ return function(fake)
   -- Saved data to start from, and a literal of a saved table.
   local from = os.getenv("WALK_DB")
   if from then
+    local function name(t)
+      for k, v in pairs(t) do
+        if type(v) == "table" then name(v) elseif k == "plates" or k == "nameplates" then t[k] = true end
+      end
+    end
     for k, v in pairs(dofile(from)) do fake.db[k] = v end
+    name(fake.db)
   end
   local function literal(v)
     if type(v) == "table" then
@@ -193,24 +206,37 @@ return function(fake)
     local s = fake.measure(kind, fn)
     return s.writes, s.reads
   end
+  local function logic(label, n)
+    for _ = 1, n do try(label .. " logic", fake.fire, "Logic", { logicTick = 1 }) end
+  end
+  -- Whether the first frame after the next server tick comes late, as on a slow computer.
+  local late = false
   local function settle(label)
-    try(label .. " logic", fake.fire, "Logic", { logicTick = 1 })
+    logic(label, 1)
     try(label .. " tick", fake.fire, "ServerLogic")
+    if late then logic(label .. " late", LATE_TICKS) end
+    late = false
     try(label .. " draw", fake.fire, "Draw", FRAME)
     try(label .. " logic", fake.fire, "Logic", { logicTick = 2 })
     try(label .. " hover", fake.hover)
     snapshot(label)
   end
-  -- The steady tick bar: a second tick, frame and logic tick with nothing changed.
+  -- The steady tick bar: a second tick, frame and logic tick with nothing changed, then a tick whose frame comes late.
   local function steady(label)
     if MODE == "budget" then return end
-    for _ = 1, 40 do try("ease", fake.fire, "Logic", { logicTick = 1 }) end
+    logic("ease", 40)
     try(label, fake.fire, "ServerLogic"); try(label, fake.fire, "Draw", FRAME); try(label, fake.fire, "Logic", {})
     local w1, r1 = measured("s", function() try(label, fake.fire, "ServerLogic") end)
     local w2, r2 = measured("d", function() try(label, fake.fire, "Draw", FRAME) end)
     local w3, r3 = measured("l", function() try(label, fake.fire, "Logic", {}) end)
     local w4, r4 = measured("d2", function() try(label, fake.fire, "Draw", FRAME) end)
-    print(string.format("STEADY %s tick %d/%d draw %d/%d logic %d/%d frame %d/%d", label, w1, r1, w2, r2, w3, r3, w4, r4))
+    local w5, r5 = measured("late", function()
+      try(label, fake.fire, "ServerLogic")
+      logic(label, LATE_TICKS)
+      try(label, fake.fire, "Draw", FRAME)
+    end)
+    print(string.format("STEADY %s tick %d/%d draw %d/%d logic %d/%d frame %d/%d late %d/%d", label, w1, r1, w2, r2, w3, r3,
+      w4, r4, w5, r5))
   end
 
   try("load", fake.load)
@@ -260,6 +286,13 @@ return function(fake)
     try("key " .. name, fake.fire, "KeyUp", { gameKey = GameKey[name] })
   end
   local tickNo = 0
+  -- A cast of name, an ability, which starts its cooldown of so many ticks and the global one.
+  local function cast(name, ticks)
+    fake.varChange("VarPlayer", "COMBATV2_COOLDOWN_" .. name .. "_START", 0, tickNo + 1000)
+    fake.varChange("VarPlayer", "COMBATV2_COOLDOWN_" .. name .. "_END", 0, tickNo + 1000 + ticks)
+    fake.varChange("VarPlayer", "COMBATV2_GLOBAL_COOLDOWN_START", 0, tickNo + 1000)
+    fake.varChange("VarPlayer", "COMBATV2_GLOBAL_COOLDOWN_END", 0, tickNo + 1003)
+  end
   local function change()
     tickNo = tickNo + 1
     local k = rnd(14)
@@ -278,7 +311,7 @@ return function(fake)
     elseif k == 6 then
       fake.varChange("VarClient", "WORLDMAP_FOCUS", -1, rnd(2) == 1 and 5 or -1)
     elseif k == 7 then
-      fake.var("VarClient", "ACTIVITY_PROGRESS_BAR_ACTIVE_NAME", rnd(2) == 1 and "Vorago" or "")
+      world.boss(rnd(3) > 1 and 30000 + rnd(4) or nil)
     elseif k == 8 then
       fake.described[world.damage] = nil
       dataOf[world.damage].content = tostring(tonumber(dataOf[world.damage].content) + rnd(9000))
@@ -292,11 +325,13 @@ return function(fake)
       fake.component({ buffBar, first + slot - 1, 0, 1 }, { content = tostring(rnd(40)), visibleGlobal = true })
     elseif k == 11 then
       local keyNames = { "NECROMANCY_DEATH_SKULLS", "NECROMANCY_LIVING_DEATH", "MAGIC_SUNSHINE", "STRENGTH_BERSERK" }
-      local name = keyNames[rnd(4)]
-      fake.varChange("VarPlayer", "COMBATV2_COOLDOWN_" .. name .. "_START", 0, tickNo + 1000)
-      fake.varChange("VarPlayer", "COMBATV2_COOLDOWN_" .. name .. "_END", 0, tickNo + 1000 + rnd(100))
-      fake.varChange("VarPlayer", "COMBATV2_GLOBAL_COOLDOWN_START", 0, tickNo + 1000)
-      fake.varChange("VarPlayer", "COMBATV2_GLOBAL_COOLDOWN_END", 0, tickNo + 1003)
+      cast(keyNames[rnd(4)], rnd(100))
+    elseif k == 12 then
+      world.character(rnd(2) == 1 and "Oakhelm" or "Ariane")
+    elseif k == 13 then
+      world.crowd(rnd(2) == 1)
+    else
+      late = true
     end
   end
 
@@ -392,13 +427,15 @@ return function(fake)
     return c, text and dataOf[text].content or files[1] .. " " .. i, #list
   end
 
-  -- Averages of 20 steady rounds, with full collection first, for each handler.
-  local function budget(label)
-    for _ = 1, 60 do fake.fire("Logic", { logicTick = 1 }) end
+  -- Averages of 20 rounds, with full collection first, for each handler. Nothing changes between two rounds, but for
+  -- what between(round) does after the server tick, before the frame that draws it.
+  local function budget(label, between)
+    logic(label, 60)
     fake.fire("ServerLogic"); fake.fire("Draw", FRAME); fake.fire("Logic", {})
     local sums = {}
-    for _ = 1, 20 do
+    for round = 1, 20 do
       for _, h in ipairs({ { "tick", "ServerLogic" }, { "redraw", "Draw", FRAME }, { "logic", "Logic" }, { "frame", "Draw", FRAME } }) do
+        if between and h[1] == "redraw" then between(round) end
         collectgarbage(); collectgarbage("stop")
         local kb = collectgarbage("count")
         local m = fake.measure(h[1], function() fake.fire(h[2], h[3] or {}) end)
@@ -413,11 +450,57 @@ return function(fake)
       print(string.format("BUDGET %-8s %-7s writes %.1f reads %.1f KB %.1f", label, k, t[1] / 20, t[2] / 20, t[3] / 20))
     end
   end
+  local CASTS = { "NECROMANCY_DEATH_SKULLS", "NECROMANCY_LIVING_DEATH", "NECROMANCY_BLOAT", "NECROMANCY_FINGER_OF_DEATH" }
+  -- A tick's cast, then the logic tick the client runs before the frame.
+  local function castThenLogic(round)
+    tickNo = tickNo + 1
+    cast(CASTS[round % #CASTS + 1], 20)
+    fake.fire("Logic", { logicTick = 1 })
+  end
+  -- How often a tick with a cast builds the cooldown bars.
+  local function builds()
+    local calls = fake.calls(function()
+      fake.fire("ServerLogic")
+      castThenLogic(1)
+      fake.fire("Draw", FRAME)
+      fake.fire("Logic", { logicTick = 2 })
+    end)
+    for _, f in ipairs(calls) do
+      if f.source:match(BARS) and f.line:match("[.:]update%(") then
+        print("BUDGET cast     times the bars were built: " .. f.calls)
+      end
+    end
+  end
+  -- The KB held before the options open and after they close, with every page opened for as long as the reading of the
+  -- game's items takes.
+  local function held()
+    local before = fake.heap()
+    pressLabel("Options"); settle("options")
+    for p = 1, select(3, built(ROWS, 1)) or 0 do
+      local row = built(ROWS, p)
+      if row then click(row, "page " .. p) end
+      for _ = 1, 400 do fake.fire("Draw", FRAME) end
+    end
+    key("ESCAPE"); settle("closed")
+    print(string.format("BUDGET held     %.0f KB before the options opened, %.0f KB after they closed", before, fake.heap()))
+  end
   if MODE == "budget" then
     budget("idle")
     for _ = 1, 40 do change() end
+    world.crowd(false)
+    -- The map would hide the HUD.
+    fake.varChange("VarClient", "WORLDMAP_FOCUS", 5, -1)
     for _ = 1, 10 do settle("w") end
     budget("busy")
+    budget("cast", castThenLogic)
+    builds()
+    -- Ten ticks, as the names of those who came are drawn over the first few.
+    world.crowd(true)
+    for _ = 1, 10 do settle("crowd") end
+    budget("crowd")
+    world.crowd(false)
+    for _ = 1, 10 do settle("alone") end
+    held()
     try("shutdown", fake.shutdown)
     return
   end
@@ -446,6 +529,18 @@ return function(fake)
         fake.varChange("VarPlayer", "COMBATV2_MAINHAND_STYLE", 0, style); settle(page .. " style " .. style)
       end
     end
+    -- Out of combat the guided setup draws a sample fight, which stands still.
+    fake.var("VarPlayer", "COMBATV2_PLAYER_IS_IN_COMBAT", 0)
+    if not pressLabel("Guided setup") then print("ERROR no guided setup to open") end
+    settle("guided setup"); steady("guided setup")
+    key("ESCAPE"); settle("setup closed")
+    fake.var("VarPlayer", "COMBATV2_PLAYER_IS_IN_COMBAT", 1)
+    for i = 1, 3 do
+      world.boss(30000 + i)
+      late = i > 1
+      settle("boss icon " .. i)
+    end
+    world.boss(nil); settle("boss gone")
     pressLabel("Edit mode"); settle("edit mode"); steady("edit mode")
     for i = 1, 30 do
       local list = candidates(function(_, d) return d.hooks.ONCLICK end)
