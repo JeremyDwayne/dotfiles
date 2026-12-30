@@ -1,5 +1,7 @@
 -- The game RuneUI's walk plays in: every ability book, a group of three, a target with debuffs, an action bar, the
--- Metrics window, and players and enemies in view. Returns what the walk changes: { damage = the Metrics total }.
+-- Metrics window, and players and enemies in view. Returns what the walk changes: damage, the Metrics total,
+-- crowd(on), which puts 200 more players in view or takes them away, character(name), which logs out and in as another,
+-- and boss(icon), which shows the game's boss bar with that sprite on its first icon, or no boss bar for nil.
 --
 -- Each book by its enum, and its abilities as "STRUCT icon name".
 local BOOKS = {
@@ -209,24 +211,56 @@ return function(fake)
     if i == 3 then dmg = c end
   end
   fake.var("VarPlayer", "TELEMETRY_SHOW_PRECISE_VALUES", 1)
-  local function entity(uid, name, x)
-    return { uid = uid, displayName = name, isValid = true, coordGrid = { x = 10 + x, z = 10 }, facing = 90,
-      position = { x = 5120 + 512 * x, y = 0, z = 5120 }, aabb = { maxY = 900 },
-      config = { attackOpIndex = uid % 2, overlayHeight = 600 } }
+  -- One in view, x tiles east and z north of the player.
+  local function entity(uid, name, x, z)
+    z = z or 0
+    return fake.counted({ uid = uid, displayName = name, isValid = true, facing = 90,
+      coordGrid = fake.counted({ x = 3000 + x, z = 3000 + z }),
+      position = fake.counted({ x = 5120 + 512 * x, y = 0, z = 5120 + 512 * z }), aabb = fake.counted({ minY = 0, maxY = 900 }),
+      config = fake.counted({ attackOpIndex = uid % 2, overlayHeight = 600 }) })
   end
   local players = { entity(1, "Oakhelm", 0), entity(2, "Zuk", 1), entity(3, "Stranger", 3) }
+  local crowded = { table.unpack(players) }
+  -- Half stand on 12 tiles, as at a bank, and the rest are spread over 121 by 121.
+  for i = 1, 100 do
+    crowded[#crowded + 1] = entity(1000 + i, "Banker " .. i, i % 4, i % 3)
+    crowded[#crowded + 1] = entity(2000 + i, "Passer-by " .. i, i * 37 % 121 - 60, i * 53 % 121 - 60)
+  end
+  local inView = players
   local npcs = { entity(101, "Vorago", 2), entity(103, "Goblin", 4) }
-  _G.PlayerList = { All = function() return players end, Self = function() return players[1] end }
+  _G.PlayerList = { All = function() return inView end, Self = function() return inView[1] end }
   _G.NPCList = { All = function() return npcs end, ByUID = function(u) return u == 77 and { npcs[1] } or {} end }
   _G.Camera = { IsAvailable = function() return true end, GetPosition = function() return { x = 5120, y = 3000, z = 0 } end,
     GetFocusPosition = function() return { x = 5120, y = 0, z = 5120 } end }
   _G.Vector3 = { new = function(x, y, z) return { x = x, y = y, z = z } end }
-  _G.ScreenConvert = { Vector3ToScreen = function(v) return { x = v.x / 6, y = 600 - v.y / 10 } end }
+  _G.ScreenConvert = { Vector3ToScreen = function(v)
+    return fake.counted({ x = v.x / 6, y = 600 - v.y / 10 })
+  end }
   _G.Plugin = { resources = { ribbon = { loaded = true }, ring = { loaded = true } } }
   _G.Player.GetLevelCapped = function() return 99 end
+  -- About as many items as the game has, one in four of them worn.
   rawset(config, "Obj", { FromID = function(i)
     if i % 977 == 0 then return { name = "Grimoire " .. i, interfaceOpNames = { [2] = "Wield" } } end
+    if i % 4 == 0 and i < 58000 then return { name = "Worn item " .. i, interfaceOpNames = { "Wear" } } end
     return { name = i % 211 == 0 and "Arrow " .. i or "null", interfaceOpNames = {} }
   end })
-  return { damage = dmg }
+  local world = { damage = dmg }
+  function world.crowd(on) inView = on and crowded or players end
+  function world.character(name)
+    fake.fire("GameStateChanged", { newState = GameState.LOBBY })
+    fake.player.entity = { displayName = name }
+    players[1] = entity(1, name, 0)
+    crowded[1] = players[1]
+    fake.fire("GameStateChanged", { newState = GameState.GAME })
+  end
+  function world.boss(icon)
+    local struct = icon and { id = 900, HasParam = function() return false end }
+    fake.var("VarPlayer", "ACTIVITY_PROGRESS_BAR_ACTIVE_STRUCT", struct)
+    fake.var("VarPlayer", "ACTIVITY_PROGRESS_BAR_ACTIVE_PROGRESS", icon and 60000)
+    fake.var("VarPlayer", "ACTIVITY_PROGRESS_BAR_ACTIVE_MAX_PROGRESS", icon and 100000)
+    fake.var("VarClient", "ACTIVITY_PROGRESS_BAR_ACTIVE_NAME", icon and "Vorago" or "")
+    comp("ACTIVITY_BUFF_BAR__BUFF_1", 0, 0, { spriteID = icon or -1 })
+    comp("ACTIVITY_BUFF_BAR__BUFF_1", 0, 1, { content = "3" })
+  end
+  return world
 end

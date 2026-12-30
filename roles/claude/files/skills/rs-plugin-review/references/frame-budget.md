@@ -17,13 +17,16 @@ Read during step 5. Each item is a pattern that has cost frame time in a real pl
 - Gate a scan over an interface's components behind one sentinel read, such as whether a panel the plugin hid reads visible again.
 - Cache what cannot change in a session: config structs, param handles, names. Cache what changes on an event and clear it in that event's handler. Refresh what changes rarely and has no event, such as keybind labels, on a schedule of ticks rather than every tick.
 - No scan over config structs at runtime. Names and ids come from a catalog a tool generates from a game data dump, committed with the plugin.
-- A `VarTransmit` handler records the change and returns. It makes no client reads and draws nothing, because combat sends many per tick. The next `ServerLogic` redraws.
+- A `VarTransmit` handler records the change and returns. It makes no client reads and draws nothing, because combat sends many per tick, most of them after `ServerLogic`.
+- A server tick redraws once, on the first `Event.Draw` after `ServerLogic`, when the tick's changes are in. That frame can come several logic ticks late on a slow computer, so what counts logic ticks from it tests with `>=`, not `==`. A redraw in `ServerLogic`, another on the next Logic tick and a third on Draw build the same models three times, and the write count stays 0 throughout. Count the builds on a tick with a cast, with the fake client's `fake.calls`.
+- What runs per player, NPC or item in view is measured in a crowd of 200, as at a busy bank. Each name placed over a head costs about ten reads on every frame. Limit it by distance or to one a tile.
 
 ## Lua allocation
 
 - `pcall(function() ... end)` builds a closure per call. On the hot path, pass the function and its arguments: `pcall(index, obj, field)`.
 - A Draw or Logic handler allocates nothing when idle: no table, concatenation or `string.format` before its early return.
 - A ServerLogic handler may build small models. Flag allocation that grows with session length, such as a list appended each tick or a cache never cleared.
+- What only a window needs, such as a list of the game's items, goes when the window closes and stays while it is built again. Measure it with the fake client's `fake.heap`, before the window opens and after it closes.
 - Compare the fake client's KB allocated per tick between base and branch.
 
 ## Configuring versus playing
